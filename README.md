@@ -12,9 +12,14 @@ Made By Kiwi The Pscychedelic Fox.
 - **Content discovery.** Finds installed Source 1 games, Garry's Mod addons and Workshop items on Windows, and mounts VPK folders, GMA archives, addon folders and loose folders. You can also mount content by hand in the Asset Browser.
 - **3D editing.** A 2x2 viewport grid (perspective, top, front, side) with picking, move/rotate/scale gizmos, grid, wireframe mode, textured preview and camera bookmarks.
 - **Mesh tools.** Object, face, edge and vertex modes; extrude, inset, bevel, weld, collapse edges, flip normals, dissolve coplanar faces, loop cut and slice; CSG union, subtract and intersect; UV projection, fit, justify and transform; Box, Wedge, Cylinder, Sphere, Torus, Arch, Stairs and Terrain primitives.
-- **Inspector and outliner.** Edit object transforms and mesh properties, layers, entity key-values and connections, and document settings. Edits can be undone and redone.
-- **Addon export.** Writes a `.sbproj`, `.vmap` (KeyValues2 `CDmePolygonMesh`), `.scene`, `.vmat` materials with converted textures, `.glb` models with `.vmdl` wrappers, skybox, entity mappings and an export report. It can call s&box `resourcecompiler` when you give it a path.
-- **Projects.** Save and load `.sforge` projects.
+- **Sculpting.** Turn on Sculpt mode in the Tools panel and left-drag in a viewport to raise, lower, smooth or flatten the selected mesh or displacement with a brush.
+- **Inspector and outliner.** Edit object transforms and mesh properties, layers, entity key-values and connections, and document settings. Edits can be undone and redone. **Edit > Undo history** lists every step and lets you jump back or forward.
+- **Addon export.** Writes a ready-to-open s&box project: a valid `.sbproj`, everything under `Assets/` — a binary DMX `.vmap` (real `CMapRootElement` / `CMapMesh` / `CMapEntity` format), a `.scene` with a `Sandbox.MapInstance`, `.vmat` materials that use the real s&box shader variables, and `.vmdl` models compiled from OBJ + MTL sources — plus entity mappings and an export report. Open the project folder in the s&box editor; the editor compiles the materials and models, and Hammer compiles the `.vmap` into the map that the scene loads. Export settings are remembered per project; **File > Export again** repeats the last export and writes the same models and props again.
+- **Projects and prefabs.** Save and load `.sforge` projects. Save a selection as a `.sfprefab` prefab and place it in this map or another one. Append a BSP map or a project to the open map, or open several maps in separate windows. Align and distribute selections from the Edit menu.
+- **Material repair.** The Materials panel lists every material of the map with its state (OK, missing VMT, missing texture, built-in). Replace a material with one from the mounted content, or give it a flat colour; the exporter writes a real solid-colour material for it.
+- **Logic panel.** The Logic panel shows entity connections and resolves common logic targets (`logic_auto`, `logic_relay`, `logic_timer`, `func_button`, `func_door`, `func_door_rotating`, `trigger_multiple`). The exported project uses only real s&box types; Source I/O logic is not converted to game code.
+- **Viewport helpers.** Lights draw their range, the sun draws its direction, and triggers and clips draw their volumes (**View > Entity overlays**). Water, glass and other see-through materials draw with a preview texture.
+- **Work safety.** Unsaved work is autosaved to a recovery copy every two minutes; after a crash or closing the window with unsaved changes, SboxForge offers to open it on the next start.
 - **Themes.** Forge Dark, Kiwi Green, Midnight Purple, Ocean Blue, Ember Red, Daylight and High Contrast. Pick one in `View > Theme`, or set it with `--theme`.
 - **Command line.** Batch `--import` conversion, and `--smoke` for a headless pipeline self-check.
 
@@ -61,8 +66,27 @@ The script publishes a self-contained win-x64 copy of the editor and compiles `i
 
 1. Start the editor and choose **File > Import BSP map...** (or start it with `--open <map.bsp>`). Content from installed Source 1 games is mounted automatically. You can add or remove content sources in the **Asset Browser**.
 2. Edit the map. Select objects in the **Outliner** or in a viewport, then use the gizmos, the **Inspector** and the **Tools** panel.
-3. Choose **File > Export addon...**, pick an output folder and an addon ident. Export runs in the background. The addon is written to `<output folder>\<ident>\`.
-4. Open the exported addon folder as a project in the s&box editor to compile and publish it.
+3. Choose **File > Export addon...**, pick an output folder and an addon ident. Export runs in the background. The project is written to `<output folder>\<ident>\`.
+4. Open `<output folder>\<ident>\<ident>.sbproj` in the s&box editor. The editor compiles the materials and models. Open `Assets/maps/<map>.vmap` in Hammer so s&box compiles the map. Then open `Assets/scenes/<map>.scene`; its `Sandbox.MapInstance` component loads the compiled map (`maps/<map>.vpk`). The `StartupScene` metadata field is for information only: s&box does not open it automatically.
+
+### Exported project layout
+
+```text
+<ident>/
+  <ident>.sbproj           valid ProjectConfig (Type addon, Resources null; StartupScene + PrimaryAsset metadata for tools)
+  Assets/
+    maps/<map>.vmap        binary DMX 9, format vmap 29
+    scenes/<map>.scene     ResourceVersion 3 scene: one Map GameObject with Sandbox.MapInstance
+    materials/...          .vmat files + PNG textures (complex, standard unlit, sky shaders)
+    models/...             .obj + _materials.mtl + .vmdl (modeldoc30) per prop model
+  Config/entity_mappings.json
+  sboxforge_export_report.json
+```
+
+- **`.vmap`** uses the real editor format: `CMapRootElement` > `CMapWorld` with `CMapMesh` nodes (`CDmePolygonMesh` half-edge topology, per-face `texcoord`/`normal` streams, materials as face data) and `CMapEntity` nodes. Open meshes get hidden reversed faces so every half-edge has an opposite, which the editor's topology check requires. Vertices are baked to world space.
+- **Entities** map to runtime classes the s&box map loader knows: `light`/`light_dynamic` -> `light_omni`, `light_spot` -> `light_spot`, `light_environment` -> `light_environment`, `info_player_*` -> `info_player_start`, `env_fog_controller` -> `env_gradient_fog`, `env_cubemap` -> `env_cubemap` (up to 24), brush entities -> `func_brush` with child meshes, static props and `prop_*` entities -> `prop_dynamic` with the converted `.vmdl`. A converted sky adds one `env_sky` entity.
+- **`.vmat`** files only set variables and features that the s&box shaders declare: `shaders/complex.shader` for lit materials, `shaders/standard.shader_c` with `F_UNLIT` for unlit and tool materials, and `shaders/sky.shader` for skies. Missing skybox faces produce a generated 2:1 PNG sky so the sky material always compiles.
+- **Models** are exported as Wavefront OBJ (Source Z-up, counter-clockwise faces) with an MTL and a modeldoc30 `.vmdl` that remaps each `mat_N` slot to its VMAT and adds a render-mesh hull. Missing or empty models use a placeholder box.
 
 ### Controls
 
@@ -77,6 +101,7 @@ The script publishes a self-contained win-x64 copy of the editor and compiles `i
 | F | Frame the selection |
 | F5 | Wireframe |
 | Esc | Clear the selection |
+| Sculpt mode (Tools panel) | Left-drag in a viewport to sculpt the selected object (Raise, Lower, Smooth or Flatten). |
 | Ctrl+Z / Ctrl+Y | Undo / redo |
 | Ctrl+D | Duplicate |
 | Delete | Delete the selection |
@@ -89,15 +114,17 @@ The script publishes a self-contained win-x64 copy of the editor and compiles `i
 ### Command line
 
 ```text
-SboxForge.App [--open <map.bsp>] [--theme <name>]
+SboxForge.App [--open <map.bsp | project.sforge>] [--theme <name>]
 SboxForge.App --smoke
-SboxForge.App --import <map.bsp> --out <addonDir> [options]
+SboxForge.App --import <path...> [--out <addonDir>] [options]
 ```
+
+`--import` takes one or more `.bsp` files, folders (all `.bsp` files inside) or `@list.txt` files with one path per line. One map exports to `--out`. Several maps export one addon per map to `<out>\<map name>\`, print progress and write a JSON summary to `--summary <file>` (default `<out>\sboxforge_batch_summary.json`). The exit code is 0 when every map succeeded, 1 when any map failed, and 2 for a usage error.
 
 | Option | Effect |
 | --- | --- |
 | `--theme <name>` | Start with a colour theme (`Forge Dark`, `Kiwi Green`, `Midnight Purple`, `Ocean Blue`, `Ember Red`, `Daylight`, `High Contrast`). The choice is not saved. |
-| `--ident <addon_ident>` | Addon ident to write into the export |
+| `--ident <addon_ident>` | Addon ident to write into the export (batch: name prefix for each map) |
 | `--scale <n>` | World scale (default `1.0`) |
 | `--merged` | Merge render meshes per material instead of editable convex solids |
 | `--vpk <gameDir>` | Extra game or mod folder to discover VPK archives from |
@@ -107,6 +134,8 @@ SboxForge.App --import <map.bsp> --out <addonDir> [options]
 | `--no-brush-entities` | Skip brush entities |
 | `--no-lights` | Skip lights and environment entities |
 | `--no-steam` | Do not scan installed Steam content (CLI import only) |
+| `--summary <file>` | Batch import: write the JSON summary to this file |
+| `--recursive` | Batch import: search folders for `.bsp` files recursively |
 
 `--help` prints the common options.
 
@@ -121,7 +150,7 @@ Themes are picked in **View > Theme** and saved to `%APPDATA%\SboxForge\settings
 | `src/SboxForge.App` | Desktop editor: window, UI, viewports, themes, command line, `.sforge` project handling |
 | `src/SboxForge.Core` | Document model, math, half-edge meshes and editing, CSG, primitives, BVH, undo, project format, entity mappings |
 | `src/SboxForge.Source1` | Source 1 readers: BSP, VTF, VMT, MDL, PHY, GMA, VPK, VFS, content auto-mount, importer |
-| `src/SboxForge.SboxExport` | Addon exporter: `.vmap`, `.scene`, `.vmat`, `.glb`, `.vmdl`, `.sbproj`, report, resource compiler bridge |
+| `src/SboxForge.SboxExport` | Project exporter: binary `.vmap` writer, `.scene`, `.vmat`, OBJ/MTL/`.vmdl` models, `.sbproj`, report, resource compiler finder |
 | `src/SboxForge.Renderer` | OpenGL scene renderer, cameras, GPU objects |
 | `tests/SboxForge.Tests` | xUnit tests and the synthetic BSP fixture builder |
 | `Config/entity_mappings.json` | Source 1 entity to s&box entity mapping table |
@@ -131,10 +160,16 @@ Themes are picked in **View > Theme** and saved to `%APPDATA%\SboxForge\settings
 
 ## Limitations and notes
 
-- Water and Refract materials are imported and exported, but the viewport draws them untextured.
+- Water and Refract materials are imported and exported. The viewport draws a preview texture and tint for them, not the in-game refraction.
+- Flat-colour repaired materials export as a solid colour material and texture. The viewport shows the colour swatch in the Materials panel, but draws the faces untextured until export.
 - SboxForge does not include game assets. It reads textures and models from the Source 1 content on your PC or from folders you mount. Make sure you have the right to use and share any map or asset you import and export.
-- Exported files are source assets. Open the addon in the s&box editor to compile and publish it. The optional resource compiler step needs the path to s&box's `resourcecompiler`.
-- Source 1 entities are remapped by `Config/entity_mappings.json` to s&box-oriented class names and key-values. Game logic is not ported.
+- Exported projects contain source assets only. Open the `.sbproj` in the s&box editor to compile and publish it. SboxForge no longer runs `resourcecompiler`. The editor compiles materials and models; open the `.vmap` in Hammer to compile the map that `Sandbox.MapInstance` loads from the `.scene`.
+- Entities that have no s&box equivalent (for example `env_sprite`, `ambient_generic`, `logic_*`) are not written to the `.vmap`; the export report lists them by class and count in its warnings. Brush entities made only of nodraw or invisible brushes (hidden helper buttons, doors and triggers) have no visible geometry and are listed the same way.
+- Source 1 logic (entity inputs/outputs), trigger volumes and clip brushes are not exported. Brush entities with visible solids become static `func_brush` geometry; static props and `prop_*` entities become static `prop_dynamic` models. s&box needs game code for gameplay.
+- Materials are converted to lit complex materials, unlit materials and skies. Water refraction, projected textures and some Source-only shading features are approximated.
+- Each `env_cubemap` becomes a realtime reflection probe in s&box, so only the first 24 are exported; the rest are listed in the export report warnings.
+- Textures, models and sky faces that the mounted Source content does not contain become generated stand-in textures, a placeholder sky, or a placeholder box model, so the project still compiles.
+- Several maps open in separate windows, not in tabs. When a BSP is appended, its embedded pakfile stays mounted until the content mounts are rebuilt.
 - The installer is for Windows x64 and is not code-signed.
 - SboxForge is not affiliated with or endorsed by Facepunch Studios, Valve Corporation or the s&box team. s&box, Source, Steam, Garry's Mod and Half-Life are trademarks of their respective owners.
 

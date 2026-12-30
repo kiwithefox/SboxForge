@@ -68,24 +68,7 @@ public static class EditorServices
 
     /// <summary>Loads the base colour texture for a material path from the VFS (VMT -> $basetexture -> VTF).</summary>
     public static (int Width, int Height, byte[] Rgba)? LoadMaterialRgba(VirtualFileSystem? vfs, string materialRef)
-    {
-        if (vfs == null || string.IsNullOrWhiteSpace(materialRef)) return null;
-        string raw = materialRef.Replace('\\', '/').Trim();
-        if (raw.Length == 0) return null;
-        if (raw.StartsWith("models/", StringComparison.OrdinalIgnoreCase) || raw.EndsWith(".mdl", StringComparison.OrdinalIgnoreCase)) return null;
-        string id = VmtLoader.NormalizeMaterialId(raw);
-        if (id.Length == 0 || id.StartsWith("sboxforge/", StringComparison.OrdinalIgnoreCase)) return null;
-        var vmt = VmtLoader.Load(vfs, id);
-        string? texRef = vmt?.Get("$basetexture");
-        if (string.IsNullOrWhiteSpace(texRef))
-        {
-            string texId = VmtLoader.NormalizeTextureId(raw);
-            if (!vfs.Exists("materials/" + texId + ".vtf")) return null;
-            texRef = raw;
-        }
-        var img = VmtLoader.TryLoadTexture(vfs, texRef!, flipGreen: false);
-        return img == null ? null : (img.Width, img.Height, img.Pixels);
-    }
+        => MaterialPreviewResolver.TryLoadRgba(vfs, materialRef);
 
     public static (int Width, int Height, byte[] Rgba)? LoadVtfRgba(VirtualFileSystem vfs, string vtfPath)
     {
@@ -122,95 +105,7 @@ public static class EditorServices
 /// <summary>Headless operations: --import batch conversion and --smoke pipeline self-check.</summary>
 public static class HeadlessJobs
 {
-    public static int Run(string[] args)
-    {
-        string bspPath = Arg(args, "--import") ?? "";
-        string outDir = Arg(args, "--out") ?? "";
-        string ident = Arg(args, "--ident") ?? "";
-        string vpk = Arg(args, "--vpk") ?? "";
-        double scale = 1.0;
-        if (Arg(args, "--scale") is { Length: > 0 } scaleText) double.TryParse(scaleText, NumberStyles.Float, CultureInfo.InvariantCulture, out scale);
-        bool merged = args.Contains("--merged", StringComparer.OrdinalIgnoreCase);
-        bool autoSteam = !args.Contains("--no-steam", StringComparer.OrdinalIgnoreCase);
-        if (string.IsNullOrWhiteSpace(bspPath) || !File.Exists(bspPath))
-        {
-            Console.Error.WriteLine("Usage: SboxForge.App --import <map.bsp> --out <addonDir> [--ident <addon_ident>] [--scale <n>] [--merged] [--vpk <gameDir>] [--no-steam]");
-            return 2;
-        }
-        var settings = new ImportSettings
-        {
-            GeometryMode = merged ? GeometryImportMode.MergedRenderMeshes : GeometryImportMode.EditableConvexSolids,
-            WorldScale = scale > 0 ? scale : 1.0,
-            ImportPlayerClips = args.Contains("--clips", StringComparer.OrdinalIgnoreCase),
-            ImportStaticProps = !args.Contains("--no-props", StringComparer.OrdinalIgnoreCase),
-            ImportDisplacements = !args.Contains("--no-displacements", StringComparer.OrdinalIgnoreCase),
-            ImportBrushEntities = !args.Contains("--no-brush-entities", StringComparer.OrdinalIgnoreCase),
-            ImportLightsAndEnvironment = !args.Contains("--no-lights", StringComparer.OrdinalIgnoreCase),
-        };
-        var vfs = new VirtualFileSystem();
-        try
-        {
-            if (autoSteam)
-            {
-                // Mount everything Source 1 installed on this machine (games, GMod addons, workshop items).
-                var auto = ContentAutoMount.Discover();
-                var mountErrors = new List<string>();
-                int mounted = auto.Mounts.Count(m => EditorServices.Mount(vfs, m, mountErrors));
-                Console.WriteLine($"[import] auto-mounted {mounted} content source(s): {auto.GameFolderCount} game VPK folders, {auto.LooseCount} loose addon folders, {auto.GmaCount} GMA archives, {auto.WorkshopCount} workshop items");
-                foreach (string e in mountErrors) Console.WriteLine("[import][warn] " + e);
-            }
-            if (!string.IsNullOrWhiteSpace(vpk) && Directory.Exists(vpk))
-            {
-                foreach (var v in VirtualFileSystem.DiscoverVpkFiles(vpk)) vfs.AddVpkDirectory(v, Path.GetFileName(v), 0);
-            }
-            var importer = new BspImporter(vfs);
-            var sw = System.Diagnostics.Stopwatch.StartNew();
-            string? lastStage = null;
-            var result = importer.ImportFile(bspPath, settings, null, new SyncProgress<ImportProgress>(p =>
-            {
-                if (p.Stage != lastStage) { lastStage = p.Stage; Console.WriteLine($"[import] {p.Stage}"); }
-            }));
-            var report = result.Report;
-            Console.WriteLine($"[import] {Path.GetFileName(bspPath)}: BSP v{report.BspVersion}, {report.BrushCount} brushes, {report.FaceCount} faces, {report.EntityCount} entities");
-            Console.WriteLine($"[import] {report.ImportedObjectCount} objects, {report.ImportedTriangleCount} triangles, {report.DisplacementCount} displacements, {report.StaticPropCount} props");
-            Console.WriteLine($"[import] sky '{result.SkyName}', {report.ConvertedMaterials.Count} materials, {report.RepairedMaterials.Count} repaired names, {report.MissingMaterials.Count} missing materials, {report.MissingModels.Count} missing models");
-            foreach (var kv in report.RepairedMaterials) Console.WriteLine($"[import] repaired: '{kv.Key}' -> '{kv.Value}'");
-            foreach (string m in report.MissingMaterials) Console.WriteLine("[import][missing] " + m);
-            foreach (string m in report.MissingModels) Console.WriteLine("[import][missing] model " + m);
-            foreach (string w in report.Warnings.Take(20)) Console.WriteLine("[import][warn] " + w);
-            foreach (string e in report.Errors) Console.Error.WriteLine("[import][error] " + e);
-            Console.WriteLine($"[import] done in {sw.Elapsed.TotalSeconds:0.00}s");
-            if (!report.Succeeded) return 1;
-            if (string.IsNullOrWhiteSpace(outDir)) return 0;
-
-            var options = new ExportOptions
-            {
-                OutputDirectory = outDir,
-                AddonIdent = string.IsNullOrWhiteSpace(ident) ? "" : ident,
-                FlipNormalMapY = settings.FlipNormalMapY,
-            };
-            var export = new SboxExporter().Export(result.Document, importer.Vfs, options, report, importer.Mappings, new SyncProgress<ExportProgress>(p =>
-            {
-                if (p.Stage != lastStage) { lastStage = p.Stage; Console.WriteLine($"[export] {p.Stage}"); }
-            }));
-            Console.WriteLine($"[export] {export.Files.Count} files, {export.ConvertedMaterialCount} converted materials ({export.GeneratedMaterialCount} generated stand-ins), {export.FallbackMaterialCount} fallback, {export.ConvertedModels.Count} models");
-            Console.WriteLine($"[export] addon: {export.AddonRoot}");
-            if (!string.IsNullOrEmpty(export.VmapPath)) Console.WriteLine($"[export] vmap: {export.VmapPath}");
-            if (!string.IsNullOrEmpty(export.ScenePath)) Console.WriteLine($"[export] scene: {export.ScenePath}");
-            foreach (string w in export.Warnings.Take(20)) Console.WriteLine("[export][warn] " + w);
-            foreach (string e in export.Errors) Console.Error.WriteLine("[export][error] " + e);
-            return export.Succeeded ? 0 : 1;
-        }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine("[error] " + ex.Message);
-            return 1;
-        }
-        finally
-        {
-            vfs.Dispose();
-        }
-    }
+    public static int Run(string[] args) => BatchJobs.Run(args);
 
     public static int RunSmoke()
     {
@@ -247,11 +142,30 @@ public static class HeadlessJobs
             if (!export.Succeeded) throw new InvalidOperationException("Export failed: " + string.Join("; ", export.Errors));
             foreach (string required in new[] { export.VmapPath, export.ScenePath, export.SbprojPath, export.ReportPath })
                 if (string.IsNullOrEmpty(required) || !File.Exists(required)) throw new InvalidOperationException("Missing export artifact: " + required);
-            string vmap = File.ReadAllText(export.VmapPath);
-            if (!vmap.Contains("<cdme_polygonmesh", StringComparison.Ordinal)) throw new InvalidOperationException("vmap has no polygon meshes.");
-            if (!vmap.Contains("<cdme_game_entity", StringComparison.Ordinal)) throw new InvalidOperationException("vmap has no entities.");
-            string scene = File.ReadAllText(export.ScenePath);
-            if (!scene.Contains("\"GameObjects\"", StringComparison.Ordinal)) throw new InvalidOperationException("scene has no GameObjects.");
+            string assetsRoot = Path.Combine(export.AddonRoot, "Assets") + Path.DirectorySeparatorChar;
+            foreach (string assetFile in new[] { export.VmapPath, export.ScenePath })
+                if (!assetFile.StartsWith(assetsRoot, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Asset is not under Assets/: " + assetFile);
+            byte[] vmapBytes = File.ReadAllBytes(export.VmapPath);
+            string header = System.Text.Encoding.UTF8.GetString(vmapBytes, 0, System.Math.Min(64, vmapBytes.Length));
+            if (!header.StartsWith(SboxForge.SboxExport.Dmx.VmapWriter.HeaderText + "\n\0", StringComparison.Ordinal))
+                throw new InvalidOperationException("vmap is not binary DMX 9 (format vmap 29).");
+            string vmapAscii = System.Text.Encoding.UTF8.GetString(vmapBytes);
+            foreach (string token in new[] { "CMapRootElement", "CMapWorld", "CMapMesh", "CDmePolygonMesh", "CMapEntity" })
+                if (!vmapAscii.Contains(token, StringComparison.Ordinal)) throw new InvalidOperationException("vmap is missing " + token + ".");
+            using (var sceneJson = System.Text.Json.JsonDocument.Parse(File.ReadAllText(export.ScenePath)))
+            {
+                string scene = File.ReadAllText(export.ScenePath);
+                if (!scene.Contains("\"GameObjects\"", StringComparison.Ordinal)) throw new InvalidOperationException("scene has no GameObjects.");
+                if (!scene.Contains("\"Sandbox.MapInstance\"", StringComparison.Ordinal)) throw new InvalidOperationException("scene has no Sandbox.MapInstance component.");
+                if (sceneJson.RootElement.TryGetProperty("ResourceVersion", out var rv) && rv.GetInt32() != 3) throw new InvalidOperationException("scene ResourceVersion is not 3.");
+            }
+            using (var sbprojJson = System.Text.Json.JsonDocument.Parse(File.ReadAllText(export.SbprojPath)))
+            {
+                var rootEl = sbprojJson.RootElement;
+                if (rootEl.TryGetProperty("Resources", out var res) && res.ValueKind != System.Text.Json.JsonValueKind.Null)
+                    throw new InvalidOperationException("sbproj Resources must be null or a string.");
+                if (rootEl.TryGetProperty("Type", out var type) && type.GetString() != "addon") throw new InvalidOperationException("sbproj Type must be addon.");
+            }
             if (export.Files.Count < 5) throw new InvalidOperationException("Export produced too few files.");
             Console.WriteLine($"[smoke] export OK: {export.Files.Count} files, {export.Materials.Count} materials, {export.ConvertedModels.Count} models, {export.Warnings.Count} warnings");
             Console.WriteLine("[smoke] PASS");

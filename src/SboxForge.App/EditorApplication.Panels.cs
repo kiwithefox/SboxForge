@@ -80,6 +80,8 @@ public sealed unsafe partial class EditorApplication
         DrawTools();
         DrawLayers();
         DrawAssetBrowser();
+        DrawMaterialRepairPanel();
+        DrawLogicPanel();
         DrawLogPanel();
     }
 
@@ -528,6 +530,7 @@ public sealed unsafe partial class EditorApplication
     private void DrawTools()
     {
         BeginDockPanel("Tools");
+        DrawSculptPanelSection();
         var obj = _state.SingleObject;
         ImGui.TextDisabled("Sub-object mode");
         foreach (var mode in new[] { SubObjectMode.Object, SubObjectMode.Face, SubObjectMode.Edge, SubObjectMode.Vertex })

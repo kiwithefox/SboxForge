@@ -160,6 +160,25 @@ public sealed class MaterialConverter
         return res;
     }
 
+    /// <summary>Writes a flat colour repair material (sboxforge/flat_&lt;rrggbb&gt;): a tiny solid colour texture and an unlit-free complex VMAT.</summary>
+    private MaterialConversionResult ConvertFlat(string id)
+    {
+        MaterialAudit.TryParseFlatColor(id, out byte r, out byte g, out byte b);
+        string hex = MaterialAudit.FlatColorHex(id);
+        string colorRel = WritePng($"materials/sboxforge/flat_{hex}_color.png", RgbaImage.Solid(16, 16, r, g, b));
+        string vmatRel = $"materials/{id}.vmat";
+        WriteText(vmatRel, VmatTranspiler.BuildFlatVmat(id, colorRel, (r / 255f, g / 255f, b / 255f, 1f)));
+        var res = new MaterialConversionResult
+        {
+            SourceMaterial = id, VmatPath = vmatRel, Converted = true, Fallback = false, Generated = false, Shader = "flat",
+            Message = $"Flat colour #{hex}",
+        };
+        res.Textures.Add(colorRel);
+        res.Images["color"] = File.ReadAllBytes(Path.Combine(_options.AddonRoot, colorRel));
+        _cache[id] = res;
+        return res;
+    }
+
     // ---------------------------------------------------------------------------------------------
     // Material conversion
     // ---------------------------------------------------------------------------------------------
@@ -177,6 +196,7 @@ public sealed class MaterialConverter
         if (_cache.TryGetValue(recordKey, out var cached)) return cached;
         if (id.Length == 0) return GeneratedStandIn(recordKey, "Material name was empty; generated a stand-in material");
         if (id.StartsWith("tools/", StringComparison.Ordinal)) return ConvertTool(id);
+        if (MaterialAudit.IsFlatColorId(id)) return ConvertFlat(id);
 
         // Some maps store broken or shortened material names (e.g. "roof07" for "buildings/roof07"). Resolve them
         // here so the VMAT output path and the mesh remapping agree on the real material id.
@@ -200,16 +220,14 @@ public sealed class MaterialConverter
 
         MaterialConversionResult result;
         // Skybox names rarely have a materials/skybox/<name>.vmt; the six face textures are stitched directly.
+        // TryConvertSky always returns a sky.shader material (with a generated stand-in sky if no faces exist).
         if (isSkyName && (vmt == null || vmt.ShaderName.Equals("Sky", StringComparison.OrdinalIgnoreCase)))
         {
             var sky = TryConvertSky(id, vmt ?? new VmtMaterial { SourcePath = id + ".vmt", ShaderName = "Sky" });
-            if (sky != null)
-            {
-                _cache[recordKey] = sky;
-                return sky;
-            }
+            _cache[recordKey] = sky;
+            return sky;
         }
-        if (vmt == null) return GeneratedStandIn(id, "Skybox textures not found in VFS; generated a stand-in material");
+        if (vmt == null) return GeneratedStandIn(id, "VMT not found in VFS; generated a stand-in material");
         try
         {
             result = ConvertComplex(id, vmt);
@@ -277,21 +295,53 @@ public sealed class MaterialConverter
         File.WriteAllText(full, text);
     }
 
-    private MaterialConversionResult? TryConvertSky(string id, VmtMaterial vmt)
+    /// <summary>Vertical sky gradient used when the Source skybox face textures are missing.</summary>
+    public static RgbaImage CreateFallbackSky(int width, int height)
+    {
+        var img = new RgbaImage(width, height);
+        for (int y = 0; y < height; y++)
+        {
+            float t = height > 1 ? (float)y / (height - 1) : 0f;
+            byte r, g, b;
+            if (t < 0.5f)
+            {
+                float k = t / 0.5f;
+                r = (byte)System.Math.Round(70 + (190 - 70) * k); g = (byte)System.Math.Round(110 + (215 - 110) * k); b = (byte)System.Math.Round(180 + (240 - 180) * k);
+            }
+            else
+            {
+                float k = (t - 0.5f) / 0.5f;
+                r = (byte)System.Math.Round(190 + (60 - 190) * k); g = (byte)System.Math.Round(215 + (70 - 215) * k); b = (byte)System.Math.Round(240 + (85 - 240) * k);
+            }
+            for (int x = 0; x < width; x++)
+            {
+                int o = (y * width + x) * 4;
+                img.Pixels[o] = r; img.Pixels[o + 1] = g; img.Pixels[o + 2] = b; img.Pixels[o + 3] = 255;
+            }
+        }
+        return img;
+    }
+
+    private MaterialConversionResult TryConvertSky(string id, VmtMaterial vmt)
     {
         string skyName = id.StartsWith("skybox/", StringComparison.OrdinalIgnoreCase) ? id["skybox/".Length..] : Path.GetFileName(id);
+        string safe = new string(skyName.Where(c => char.IsLetterOrDigit(c) || c == '_' || c == '-').ToArray());
+        if (safe.Length == 0) safe = "sky";
         var stitched = SkyboxStitcher.Stitch(_vfs, skyName, _options.SkyWidth, _options.SkyHeight);
-        if (!stitched.Success || stitched.Image == null) return null;
-        string pngRel = WritePng($"materials/skybox/{skyName}.png", stitched.Image);
-        string vmatRel = $"materials/skybox/{skyName}.vmat";
+        bool synthesised = !stitched.Success || stitched.Image == null;
+        var image = synthesised ? CreateFallbackSky(System.Math.Max(64, _options.SkyWidth), System.Math.Max(32, _options.SkyHeight)) : stitched.Image!;
+        string pngRel = WritePng($"materials/skybox/{safe}.png", image);
+        string vmatRel = $"materials/skybox/{safe}.vmat";
         var result = new MaterialConversionResult
         {
             SourceMaterial = skyName, VmatPath = vmatRel, Converted = true, Fallback = false, Shader = "sky",
-            Message = stitched.MissingFaces.Count > 0 ? "Skybox converted; missing faces: " + string.Join(", ", stitched.MissingFaces) : "Skybox converted",
+            Message = synthesised ? "Skybox textures not found; generated a stand-in sky"
+                : stitched.MissingFaces.Count > 0 ? "Skybox converted; missing faces: " + string.Join(", ", stitched.MissingFaces) : "Skybox converted",
         };
         result.Textures.Add(pngRel);
         result.Images["sky"] = File.ReadAllBytes(Path.Combine(_options.AddonRoot, pngRel));
-        if (stitched.MissingFaces.Count > 0) result.Warnings.Add("Skybox faces missing: " + string.Join(", ", stitched.MissingFaces));
+        if (synthesised) result.Warnings.Add("Skybox textures were not found; generated a stand-in sky texture.");
+        else if (stitched.MissingFaces.Count > 0) result.Warnings.Add("Skybox faces missing: " + string.Join(", ", stitched.MissingFaces));
         string text = VmatTranspiler.BuildSkyVmat(pngRel, id, vmt);
         WriteText(vmatRel, text);
         _cache[id] = result;

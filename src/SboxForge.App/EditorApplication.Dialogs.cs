@@ -75,8 +75,10 @@ public sealed unsafe partial class EditorApplication
                 ImGui.Separator();
                 if (ImGui.MenuItem("Import BSP map...")) RequestImportDialog();
                 if (ImGui.MenuItem("Export addon...", "Ctrl+E")) RequestExportDialog();
+                DrawExportMenuItems();
+                DrawMergeMenuItems();
                 ImGui.Separator();
-                if (ImGui.MenuItem("Exit", "Alt+F4")) _quit = true;
+                if (ImGui.MenuItem("Exit", "Alt+F4")) Schedule(() => ConfirmDiscard("Exit", () => { _autoSaveDiscardConfirmed = true; _quit = true; }));
                 ImGui.EndMenu();
             }
             if (ImGui.BeginMenu("Edit"))
@@ -88,6 +90,7 @@ public sealed unsafe partial class EditorApplication
                 if (ImGui.MenuItem("Delete", "Del")) _state.DeleteSelection();
                 if (ImGui.MenuItem("Select all", "Ctrl+A")) _state.SelectAll();
                 if (ImGui.MenuItem("Clear selection", "Esc")) _state.ClearSelection();
+                DrawEditToolsMenuItems();
                 ImGui.EndMenu();
             }
             if (ImGui.BeginMenu("View"))
@@ -99,6 +102,8 @@ public sealed unsafe partial class EditorApplication
                 if (ImGui.MenuItem("Grid", "", ref showGrid)) _renderSettings.ShowGrid = showGrid;
                 bool wireframe = _renderSettings.Wireframe;
                 if (ImGui.MenuItem("Wireframe", "F5", ref wireframe)) _renderSettings.Wireframe = wireframe;
+                bool overlays = _renderSettings.ShowEntityOverlays;
+                if (ImGui.MenuItem("Entity overlays (lights, sun, triggers, clips)", "", ref overlays)) _renderSettings.ShowEntityOverlays = overlays;
                 ImGui.Separator();
                 if (ImGui.BeginMenu("Theme"))
                 {
@@ -134,6 +139,7 @@ public sealed unsafe partial class EditorApplication
             {
                 if (ImGui.MenuItem("Controls & shortcuts")) { _aboutOpen = true; _aboutRequested = true; }
                 if (ImGui.MenuItem("About SboxForge")) { _aboutOpen = true; _aboutRequested = true; }
+                DrawHelpMenuItems();
                 ImGui.EndMenu();
             }
             if (ImGui.MenuItem("Made By Kiwi The Pscychedelic Fox"))
@@ -284,6 +290,7 @@ public sealed unsafe partial class EditorApplication
 
     private void RequestExportDialog()
     {
+        ApplyRememberedExportSettings();
         if (string.IsNullOrWhiteSpace(_exportOptions.OutputDirectory))
             _exportOptions.OutputDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "SboxForgeExports");
         string ident = _state.Document.Settings.AddonIdent;
@@ -481,6 +488,7 @@ public sealed unsafe partial class EditorApplication
                 {
                     _exportError = "";
                     _state.Success($"Export complete: {job.Result.Files.Count} files, {job.Result.ConvertedMaterialCount} materials, {job.Result.ConvertedModels.Count} models -> {job.Result.AddonRoot}");
+                    RememberExportSettings();
                 }
                 else
                 {
@@ -532,6 +540,9 @@ public sealed unsafe partial class EditorApplication
         DrawConfirmDialog();
         DrawAboutDialog();
         DrawCreditsDialog();
+        DrawUndoHistoryDialog();
+        DrawUpdateDialog();
+        DrawAutoSaveDialog();
     }
 
     private void DrawImportDialog()
@@ -681,6 +692,7 @@ public sealed unsafe partial class EditorApplication
             string rc = _exportOptions.ResourceCompilerPath ?? "";
             if (ImGui.InputTextWithHint("##rcpath", "Path to resourcecompiler.exe", ref rc, 1024)) _exportOptions.ResourceCompilerPath = rc;
         }
+        DrawExportDialogExtras();
         ImGui.SetNextItemWidth(150f);
         DragInteger("Max texture size (0 = source)", _exportOptions.MaxTextureSize, 16, 0, 4096, v => _exportOptions.MaxTextureSize = v);
         ImGui.SameLine();

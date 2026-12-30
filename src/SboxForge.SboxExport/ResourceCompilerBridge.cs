@@ -1,56 +1,118 @@
 using System.Diagnostics;
 using System.Text;
+using SboxForge.Source1.Vfs;
 
 namespace SboxForge.SboxExport;
 
 /// <summary>Optional bridge to s&amp;box's resourcecompiler.exe for turning .vmap files into compiled map resources.</summary>
 public static class ResourceCompilerBridge
 {
+    private static readonly string[] CompilerNames = { "resourcecompiler.exe", "resourcecompiler" };
+
+    /// <summary>Compiler locations relative to an s&amp;box install folder, in the order they are tried.</summary>
+    private static readonly string[] RelativeCompilerPaths =
+    {
+        Path.Combine("bin", "win64", "resourcecompiler.exe"),
+        Path.Combine("game", "bin", "win64", "resourcecompiler.exe"),
+        Path.Combine("bin", "linuxsteamrt64", "resourcecompiler"),
+        Path.Combine("game", "bin", "linuxsteamrt64", "resourcecompiler"),
+    };
+
+    /// <summary>
+    /// Finds resourcecompiler. An explicit path is checked alone: when it does not exist the result is null (the
+    /// caller asked for that specific install). Without an explicit path, PATH is searched first, then every Steam
+    /// library (plus the default Steam folders) for an s&amp;box install.
+    /// </summary>
     public static string? FindCompiler(string? explicitPath = null)
     {
-        if (!string.IsNullOrWhiteSpace(explicitPath) && File.Exists(explicitPath)) return Path.GetFullPath(explicitPath);
-        string[] names = { "resourcecompiler.exe", "resourcecompiler" };
+        if (!string.IsNullOrWhiteSpace(explicitPath)) return File.Exists(explicitPath) ? Path.GetFullPath(explicitPath) : null;
         string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
         foreach (string dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
         {
-            foreach (string name in names)
+            foreach (string name in CompilerNames)
             {
                 try
                 {
                     string candidate = Path.Combine(dir.Trim(), name);
-                    if (File.Exists(candidate)) return candidate;
+                    if (File.Exists(candidate)) return Path.GetFullPath(candidate);
                 }
                 catch { /* malformed PATH entry */ }
             }
         }
+        return FindCompilerInCommonRoots(SteamCommonRoots());
+    }
+
+    /// <summary>The "steamapps/common" folders of every Steam library, plus the default Steam locations.</summary>
+    public static List<string> SteamCommonRoots()
+    {
         var roots = new List<string>();
+        void Add(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return;
+            try
+            {
+                string full = Path.GetFullPath(path);
+                if (Directory.Exists(full) && !roots.Contains(full, StringComparer.OrdinalIgnoreCase)) roots.Add(full);
+            }
+            catch { /* malformed path */ }
+        }
+        try
+        {
+            foreach (string library in SteamLibraryDetector.GetLibraryFolders())
+            {
+                Add(Path.Combine(library, "steamapps", "common"));
+                Add(Path.Combine(library, "SteamApps", "common"));
+            }
+        }
+        catch { /* Steam library scan failed */ }
         string pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
         string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
         string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        roots.Add(Path.Combine(pf86, "Steam", "steamapps", "common"));
-        roots.Add(Path.Combine(pf, "Steam", "steamapps", "common"));
-        roots.Add(Path.Combine(home, ".steam", "steam", "steamapps", "common"));
-        foreach (string root in roots)
+        Add(Path.Combine(pf86, "Steam", "steamapps", "common"));
+        Add(Path.Combine(pf, "Steam", "steamapps", "common"));
+        Add(Path.Combine(home, ".steam", "steam", "steamapps", "common"));
+        Add(Path.Combine(home, ".local", "share", "Steam", "steamapps", "common"));
+        return roots;
+    }
+
+    /// <summary>
+    /// Searches Steam "common" folders for an s&amp;box install (a folder whose name starts with "sbox") that contains
+    /// resourcecompiler. A root that is itself an s&amp;box folder is checked too.
+    /// </summary>
+    public static string? FindCompilerInCommonRoots(IEnumerable<string>? commonRoots)
+    {
+        if (commonRoots == null) return null;
+        foreach (string root in commonRoots)
         {
-            if (!Directory.Exists(root)) continue;
-            try
+            if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root)) continue;
+            foreach (string installDir in CandidateInstallDirs(root))
             {
-                foreach (string dir in Directory.EnumerateDirectories(root, "sbox*"))
+                foreach (string relative in RelativeCompilerPaths)
                 {
-                    foreach (string candidate in new[]
-                             {
-                                 Path.Combine(dir, "bin", "win64", "resourcecompiler.exe"),
-                                 Path.Combine(dir, "game", "bin", "win64", "resourcecompiler.exe"),
-                                 Path.Combine(dir, "bin", "linuxsteamrt64", "resourcecompiler"),
-                             })
+                    try
                     {
-                        if (File.Exists(candidate)) return candidate;
+                        string candidate = Path.Combine(installDir, relative);
+                        if (File.Exists(candidate)) return Path.GetFullPath(candidate);
                     }
+                    catch { /* malformed path */ }
                 }
             }
-            catch { /* unreadable steam library */ }
         }
         return null;
+    }
+
+    private static IEnumerable<string> CandidateInstallDirs(string root)
+    {
+        string trimmed = root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string ownName = Path.GetFileName(trimmed);
+        if (ownName.StartsWith("sbox", StringComparison.OrdinalIgnoreCase)) yield return trimmed;
+        List<string> dirs;
+        try { dirs = Directory.EnumerateDirectories(root).OrderBy(d => d, StringComparer.OrdinalIgnoreCase).ToList(); }
+        catch { yield break; }
+        foreach (string dir in dirs)
+        {
+            if (Path.GetFileName(dir).StartsWith("sbox", StringComparison.OrdinalIgnoreCase)) yield return dir;
+        }
     }
 
     public static string[] BuildArguments(string addonRoot, string inputPath) =>

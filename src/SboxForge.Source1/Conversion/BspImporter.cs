@@ -195,6 +195,7 @@ public sealed class BspImporter
             for (int i = 0; i < bsp.Brushes.Count; i++) if (!ownedByOtherModels.Contains(i)) worldBrushIndices.Add(i);
 
         int entityProcessed = 0;
+        var skippedByClass = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         foreach (var be in bsp.Entities)
         {
             ct.ThrowIfCancellationRequested();
@@ -208,7 +209,11 @@ public sealed class BspImporter
                 continue;
             }
             bool isWorld = cls.Equals("worldspawn", StringComparison.OrdinalIgnoreCase);
-            if (!isWorld && ShouldSkipClass(cls, isBrushEntity, settings)) continue;
+            if (!isWorld && ShouldSkipClass(cls, isBrushEntity, settings))
+            {
+                skippedByClass[cls] = skippedByClass.TryGetValue(cls, out int skipCount) ? skipCount + 1 : 1;
+                continue;
+            }
 
             var entity = new MapEntity
             {
@@ -260,6 +265,11 @@ public sealed class BspImporter
             if (entityProcessed % 256 == 0) Report(progress, "Importing entities", entityProcessed, bsp.Entities.Count, cls);
         }
         Report(progress, "Importing entities", bsp.Entities.Count, System.Math.Max(1, bsp.Entities.Count), "");
+        if (skippedByClass.Count > 0)
+        {
+            string list = string.Join(", ", skippedByClass.OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase).Select(kv => $"{kv.Key} ({kv.Value})"));
+            report.Info($"Skipped {skippedByClass.Values.Sum()} entities (compile helpers or disabled by import settings): {list}.");
+        }
 
         // ---------------------------------------------------------------- Brush entity geometry
         var mapper = new Func<string, string>(m => ResolveMaterial(m));
@@ -273,6 +283,7 @@ public sealed class BspImporter
                 var ent = kv.Value;
                 bool isTrigger = ent.ClassName.StartsWith("trigger_", StringComparison.OrdinalIgnoreCase);
                 Vector3 origin = ent.Origin;
+                int builtObjects = 0;
                 foreach (int bi in modelBrushes[modelIndex])
                 {
                     if (worldBrushIndices.Contains(bi)) continue;
@@ -309,7 +320,11 @@ public sealed class BspImporter
                     obj.Tags["entity_class"] = ent.ClassName;
                     obj.Tags["contents"] = brush.Contents.ToString(CultureInfo.InvariantCulture);
                     doc.AddObject(obj);
+                    builtObjects++;
                 }
+                // No visible solid was built: the entity is an invisible helper (all-nodraw or toolsinvisible brushes).
+                // The exporter reports these instead of dropping them without a trace.
+                if (builtObjects == 0) ent.Tags["brush_geometry"] = "invisible";
                 doneModels++;
                 Report(progress, "Building brush entities", doneModels, System.Math.Max(1, brushEntityByModel.Count), ent.ClassName);
             }

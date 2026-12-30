@@ -1,5 +1,6 @@
 using System.Numerics;
 using Silk.NET.OpenGL;
+using SboxForge.Core.Document;
 using SboxForge.Core.Math;
 using SboxForge.Core.Mesh;
 
@@ -15,6 +16,8 @@ public struct SceneDrawItem
     public bool Selected;
     public bool Wireframe;
     public bool Translucent;
+    /// <summary>Opacity for the see-through pass (0 = pick the default translucency, 0.72).</summary>
+    public float Alpha;
     public bool HasMarker;
     public DBounds MarkerBounds;
     public Vector4 MarkerColor;
@@ -31,6 +34,8 @@ public sealed class SceneRenderSettings
 {
     public bool ShowGrid { get; set; } = true;
     public bool Wireframe { get; set; }
+    /// <summary>Draw helper overlays for lights, the sun, triggers and player clips.</summary>
+    public bool ShowEntityOverlays { get; set; } = true;
     public float GridStep { get; set; } = 64f;
     public float GridExtent { get; set; } = 2048f;
     public Vector3 ClearTop { get; set; } = new(0.16f, 0.19f, 0.26f);
@@ -49,6 +54,7 @@ public sealed class SceneRenderer : IDisposable
     private readonly uint _bgVao;
     private float[] _lineData = new float[4096 * 7];
     private int _lineFloats;
+    private readonly List<int> _translucentOrder = new();
 
     public GlTextureCache Textures { get; }
 
@@ -78,7 +84,7 @@ public sealed class SceneRenderer : IDisposable
     public GpuMesh Upload(HalfEdgeMesh mesh) => new(_gl, mesh);
 
     public void Render(Camera camera, int width, int height, IReadOnlyList<SceneDrawItem> items, SceneRenderSettings? settings = null,
-        IReadOnlyList<SceneBatchItem>? batches = null, IReadOnlyList<SceneDrawItem>? selected = null)
+        IReadOnlyList<SceneBatchItem>? batches = null, IReadOnlyList<SceneDrawItem>? selected = null, IReadOnlyList<OverlayLine>? overlays = null)
     {
         settings ??= new SceneRenderSettings();
         width = System.Math.Max(1, width); height = System.Math.Max(1, height);
@@ -167,20 +173,43 @@ public sealed class SceneRenderer : IDisposable
                 DrawMeshWire(in it, viewProj, settings);
             }
         }
-        // Translucent pass.
+        // Translucent pass: blend from the farthest surface to the nearest so overlapping water/glass layers combine correctly.
         _gl.Enable(EnableCap.DepthTest);
         _gl.DepthMask(false);
+        _meshShader.Use();
+        _meshShader.SetInt("uTex", 0);
+        _meshShader.SetVec3("uCamPos", camera.Position);
+        _meshShader.SetInt("uWire", 0);
+        _translucentOrder.Clear();
         for (int i = 0; i < items.Count; i++)
         {
             var it = items[i];
             if (!it.Translucent || it.Mesh == null) continue;
+            if (it.Alpha > 0f && it.Alpha <= 0.004f) continue;
+            _translucentOrder.Add(i);
+        }
+        if (_translucentOrder.Count > 1)
+        {
+            Vector3 camPos = camera.Position;
+            _translucentOrder.Sort((a, b) =>
+            {
+                float da = (items[a].Transform.Position - camPos).LengthSquared();
+                float db = (items[b].Transform.Position - camPos).LengthSquared();
+                return db.CompareTo(da);
+            });
+        }
+        for (int k = 0; k < _translucentOrder.Count; k++)
+        {
+            var it = items[_translucentOrder[k]];
             DrawMesh(in it, viewProj, settings);
         }
         _gl.DepthMask(true);
 
-        // 4. Markers (entities, empty props) and origin axes.
+        // 4. Markers (entities, empty props), helper overlays (lights, sun, triggers, clips) and origin axes.
         _lineFloats = 0;
         BuildMarkers(items, settings);
+        if (settings.ShowEntityOverlays && overlays != null && overlays.Count > 0) AppendOverlays(overlays);
+        UploadLines();
         _gl.Enable(EnableCap.Blend);
         _gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
         _gl.DepthMask(true);
@@ -201,6 +230,7 @@ public sealed class SceneRenderer : IDisposable
         _meshShader.SetVec4("uTint", Vector4.One);
         _meshShader.SetFloat("uSelected", 0f);
         _meshShader.SetFloat("uAlpha", 1f);
+        _meshShader.SetInt("uTranslucent", 0);
         bool textured = false;
         if (!string.IsNullOrEmpty(it.TextureKey) && Textures.TryGetExisting(it.TextureKey!, out uint tex))
         {
@@ -253,7 +283,8 @@ public sealed class SceneRenderer : IDisposable
         _meshShader.SetMatrix("uViewProj", viewProj);
         _meshShader.SetVec4("uTint", it.Tint == default ? Vector4.One : it.Tint);
         _meshShader.SetFloat("uSelected", it.Selected ? 1f : 0f);
-        _meshShader.SetFloat("uAlpha", it.Translucent ? 0.72f : 1f);
+        _meshShader.SetFloat("uAlpha", it.Translucent ? (it.Alpha > 0f ? it.Alpha : 0.72f) : 1f);
+        _meshShader.SetInt("uTranslucent", it.Translucent ? 1 : 0);
         bool textured = false;
         if (!string.IsNullOrEmpty(it.TextureKey))
         {
@@ -350,7 +381,16 @@ public sealed class SceneRenderer : IDisposable
             Vector4 col = it.Selected ? settings.SelectionColor : (it.MarkerColor == default ? new Vector4(0.95f, 0.75f, 0.35f, 1f) : it.MarkerColor);
             AddBoxLines(mn, mx, col.X, col.Y, col.Z, it.Selected ? 1f : 0.9f);
         }
-        UploadLines();
+    }
+
+    /// <summary>Appends the document overlay lines (lights, sun, triggers, clips) to the marker line batch.</summary>
+    private void AppendOverlays(IReadOnlyList<OverlayLine> overlays)
+    {
+        for (int i = 0; i < overlays.Count; i++)
+        {
+            var l = overlays[i];
+            AddLine(l.A.X, l.A.Y, l.A.Z, l.B.X, l.B.Y, l.B.Z, l.Color.X, l.Color.Y, l.Color.Z, l.Color.W);
+        }
     }
 
     private void AddBoxLines(DVector3 mn, DVector3 mx, float r, float g, float b, float a)
@@ -440,6 +480,7 @@ public sealed class SceneRenderer : IDisposable
         uniform sampler2D uTex;
         uniform int uHasTex;
         uniform int uWire;
+        uniform int uTranslucent;
         uniform float uSelected;
         uniform float uAlpha;
         uniform vec3 uCamPos;
@@ -457,6 +498,11 @@ public sealed class SceneRenderer : IDisposable
                 base = t.rgb * vColor.rgb * uTint.rgb;
                 // Vertex alpha is a Source terrain blend weight, not opacity; only texture and object alpha apply.
                 alpha *= t.a * uTint.a;
+            }
+            else if (uTranslucent != 0)
+            {
+                // Untextured water/glass gets a cool water tone instead of the flat grey used for opaque meshes.
+                base = vec3(0.42, 0.66, 0.86) * mix(vec3(1.0), vColor.rgb, 0.25) * uTint.rgb;
             }
             else
             {

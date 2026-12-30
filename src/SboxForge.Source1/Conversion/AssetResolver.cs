@@ -18,11 +18,11 @@ public interface IAssetResolver
     AssetResolution ResolveModel(string sourceModel, int skin);
 }
 
-/// <summary>Path-only resolver: maps every material to materials/&lt;id&gt;.vmat and every model to models/&lt;id&gt;.glb, checking the VFS.</summary>
+/// <summary>Path-only resolver: maps every material to materials/&lt;id&gt;.vmat and every model to models/&lt;id&gt;.vmdl, checking the VFS.</summary>
 public sealed class DefaultAssetResolver : IAssetResolver
 {
     public const string FallbackMaterialPath = "materials/sboxforge/fallback.vmat";
-    public const string MissingModelPath = "models/sboxforge/missing_model.glb";
+    public const string MissingModelPath = "models/sboxforge/missing_model.vmdl";
     public const string FallbackSkyPath = "materials/sboxforge/sky_missing.vmat";
 
     private readonly VirtualFileSystem? _vfs;
@@ -72,7 +72,7 @@ public sealed class DefaultAssetResolver : IAssetResolver
         if (id.StartsWith("models/", StringComparison.Ordinal)) id = id["models/".Length..];
         if (id.EndsWith(".mdl", StringComparison.Ordinal)) id = id[..^4];
         if (id.Length == 0) return new AssetResolution(MissingModelPath, false, true, "Model name was empty");
-        string target = "models/" + id + ".glb";
+        string target = "models/" + id + ".vmdl";
         if (_vfs == null) return new AssetResolution(target, true, false, "Path mapping only (no VFS)");
         bool exists = _vfs.Exists("models/" + id + ".mdl");
         return exists

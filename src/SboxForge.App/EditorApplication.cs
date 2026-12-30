@@ -12,6 +12,7 @@ using SboxForge.Core.Mesh;
 using SboxForge.Renderer;
 using SboxForge.Source1.Conversion;
 using SboxForge.Source1.Vfs;
+using SboxForge.Source1.Vmt;
 using Framebuffer = SboxForge.Renderer.Framebuffer;
 
 namespace SboxForge.App;
@@ -42,6 +43,9 @@ public sealed unsafe partial class EditorApplication
     private readonly List<SceneBatchItem> _batchItems = new();
     private readonly List<RenderBatch> _batches = new();
     private readonly Dictionary<Guid, GpuEntry> _gpu = new();
+    private List<OverlayLine> _overlays = new();
+    private MapDocument? _overlayDoc;
+    private long _overlayVersion = long.MinValue;
 
     private sealed class GpuEntry
     {
@@ -131,6 +135,7 @@ public sealed unsafe partial class EditorApplication
     {
         try
         {
+            ShutdownAutoSave();
             _prefetcher.Dispose();
             if (_importTask != null && !_importTask.IsCompleted) { try { _importTask.Wait(1500); } catch { } }
             if (_exportTask != null && !_exportTask.IsCompleted) { try { _exportTask.Wait(1500); } catch { } }
@@ -246,6 +251,7 @@ public sealed unsafe partial class EditorApplication
         _takeScreenshotPath = ArgValue(args, "--screenshot");
         _autoCloseFrames = ParseIntArg(args, "--frames", 0);
         _lastFrameTime = _sdl.GetTicks64() / 1000.0;
+        InitAutoSave();
     }
 
     /// <summary>
@@ -271,6 +277,11 @@ public sealed unsafe partial class EditorApplication
     /// <summary>Synchronously imports a Source 1 BSP at startup (--open &lt;map.bsp&gt; command line option).</summary>
     private void OpenBspOnStartup(string path)
     {
+        if (path.EndsWith(SboxForge.Core.Project.SboxForgeProject.Extension, StringComparison.OrdinalIgnoreCase))
+        {
+            _state.OpenProject(path);
+            return;
+        }
         try
         {
             // The editor VFS already holds every content mount; reuse it instead of mounting all sources a second time.
@@ -368,6 +379,8 @@ public sealed unsafe partial class EditorApplication
             HandleSdlEvents();
             if (_quit) break;
             PollBackgroundJobs();
+            PollAppendJob();
+            TickAutoSave();
 
             ImGuiImplOpenGL3.NewFrame();
             ImGuiImplSDL2.NewFrame();
@@ -436,6 +449,8 @@ public sealed unsafe partial class EditorApplication
         ImGuiP.DockBuilderDockWindow("Inspector", right);
         ImGuiP.DockBuilderDockWindow("Tools", right);
         ImGuiP.DockBuilderDockWindow("Asset Browser", rightBottom);
+        ImGuiP.DockBuilderDockWindow("Materials", rightBottom);
+        ImGuiP.DockBuilderDockWindow("Logic", rightBottom);
         ImGuiP.DockBuilderDockWindow("Log", bottom);
         ImGuiP.DockBuilderFinish(dockId);
     }
@@ -501,7 +516,8 @@ public sealed unsafe partial class EditorApplication
     {
         var io = ImGui.GetIO();
         if (io.WantTextInput || io.WantCaptureKeyboard) return;
-        if (_fileDialog.IsOpen || _importDialogOpen || _exportDialogOpen || _confirmOpen || _aboutOpen || _creditsOpen) return;
+        if (_fileDialog.IsOpen || _importDialogOpen || _exportDialogOpen || _confirmOpen || _aboutOpen || _creditsOpen
+            || _undoHistoryOpen || _updateDialogOpen || _autoSaveDialogOpen) return;
         bool ctrl = io.KeyCtrl, shift = io.KeyShift;
         if (ctrl && ImGui.IsKeyPressed(ImGuiKey.Z)) { if (shift) _state.RedoStep(); else _state.UndoStep(); }
         else if (ctrl && ImGui.IsKeyPressed(ImGuiKey.N)) Schedule(() => ConfirmDiscard("New empty map", () => _state.NewEmpty()));
@@ -549,7 +565,8 @@ public sealed unsafe partial class EditorApplication
         Guid liveId = Guid.Empty;
         if (_gizmoEditing) liveId = _gizmoObjectId;
         else if (_state.IsEditingLive && _state.SingleObject is { } liveObject) liveId = liveObject.Id;
-        bool liveEdit = _gizmoEditing || _state.IsEditingLive;
+        else if (_state.IsSculpting && _state.SingleObject is { } sculptObject) liveId = sculptObject.Id;
+        bool liveEdit = _gizmoEditing || _state.IsEditingLive || _state.IsSculpting;
         if (!liveEdit) _lastSettledVersion = _state.Version;
         if (!ReferenceEquals(_batchDoc, doc) || _batchVersion != _lastSettledVersion || _batchMeshRevision != _state.MeshRevision
             || _batchLiveId != liveId || _batchAssetEpoch != _assetEpoch)
@@ -594,7 +611,7 @@ public sealed unsafe partial class EditorApplication
                 string? tex = ResolveTextureKey(o);
                 if (translucent)
                 {
-                    _drawItems.Add(new SceneDrawItem { Mesh = gpu, Transform = o.Transform, TextureKey = tex, Tint = Vector4.One, Selected = selected, Translucent = true });
+                    _drawItems.Add(new SceneDrawItem { Mesh = gpu, Transform = o.Transform, TextureKey = tex, Tint = Vector4.One, Alpha = TranslucentAlphaFor(o), Selected = selected, Translucent = true });
                 }
                 else
                 {
@@ -608,7 +625,7 @@ public sealed unsafe partial class EditorApplication
                 var gpu = GetGpu(o);
                 if (gpu == null) continue;
                 keep.Add(o.Id);
-                _drawItems.Add(new SceneDrawItem { Mesh = gpu, Transform = o.Transform, TextureKey = ResolveTextureKey(o), Tint = Vector4.One, Selected = selected, Translucent = true });
+                _drawItems.Add(new SceneDrawItem { Mesh = gpu, Transform = o.Transform, TextureKey = ResolveTextureKey(o), Tint = Vector4.One, Alpha = TranslucentAlphaFor(o), Selected = selected, Translucent = true });
             }
             else if (selected && wantSelectionOverlay)
             {
@@ -660,10 +677,23 @@ public sealed unsafe partial class EditorApplication
     }
 
     /// <summary>Hash of everything the viewports draw. When it does not change, cached viewport images are reused.</summary>
+    /// <summary>Rebuilds the viewport helper lines (lights, sun, triggers, clips) when the document changed.</summary>
+    private void EnsureOverlays()
+    {
+        var doc = _state.Document;
+        if (ReferenceEquals(_overlayDoc, doc) && _overlayVersion == _state.Version) return;
+        if (_state.IsSculpting && ReferenceEquals(_overlayDoc, doc)) return; // mesh dabs do not move lights, triggers or clips
+        _overlayDoc = doc;
+        _overlayVersion = _state.Version;
+        _overlays = EntityOverlayBuilder.Build(doc);
+    }
+
     private void UpdateSceneStamp()
     {
+        EnsureOverlays();
         var hc = new HashCode();
         hc.Add(_state.Version); hc.Add(_state.MeshRevision); hc.Add(_assetEpoch);
+        hc.Add(_overlays.Count); hc.Add(_renderSettings.ShowEntityOverlays);
         hc.Add(_drawItems.Count); hc.Add(_selectedItems.Count); hc.Add(_batchItems.Count); hc.Add(_renderer.Textures.Count);
         hc.Add(_state.SelectedEntityId); hc.Add(_state.Selection.Count);
         int selHash = 0;
@@ -848,14 +878,21 @@ public sealed unsafe partial class EditorApplication
         return key;
     }
 
+    /// <summary>Opacity suggested by the material preview (water ~0.70, refract ~0.45).</summary>
+    private float TranslucentAlphaFor(MapObject o)
+    {
+        var mats = o.Mesh.Materials;
+        return mats.Count == 0 ? 0f : MaterialPreviewResolver.Resolve(_state.Vfs, mats[0]).Alpha;
+    }
+
     private bool IsTranslucent(MapObject o)
     {
         if (_translucentCache.TryGetValue(o.Id, out bool cached)) return cached;
         bool t = false;
+        var vfs = _state.Vfs;
         foreach (string m in o.Mesh.Materials)
         {
-            string l = m.ToLowerInvariant();
-            if (l.Contains("glass") || l.Contains("water") || l.Contains("translucent") || l.Contains("window")) { t = true; break; }
+            if (MaterialPreviewResolver.IsTranslucentMaterial(vfs, m)) { t = true; break; }
         }
         _translucentCache[o.Id] = t;
         return t;
@@ -932,7 +969,7 @@ public sealed unsafe partial class EditorApplication
         if (_viewportRenderKeys[index] != renderKey)
         {
             fb.Bind();
-            _renderer.Render(cam, pw, ph, _drawItems, _renderSettings, _batchItems, _selectedItems);
+            _renderer.Render(cam, pw, ph, _drawItems, _renderSettings, _batchItems, _selectedItems, _overlays);
             Framebuffer.Unbind(_gl);
             _viewportRenderKeys[index] = renderKey;
         }
@@ -948,6 +985,7 @@ public sealed unsafe partial class EditorApplication
         ImGui.PopID();
 
         bool gizmoAvailable = _state.SubMode == SubObjectMode.Object && _state.SingleObject is { } so && !_state.IsObjectLocked(so) && !so.Mesh.IsEmpty;
+        if (SculptToolActive) gizmoAvailable = false;
         bool gizmoHover = false, gizmoUsing = false;
 
         // Camera navigation.
@@ -1012,8 +1050,11 @@ public sealed unsafe partial class EditorApplication
             _gizmoEditing = false;
         }
 
+        // Sculpt brush (when sculpt mode is on, left-drag sculpts instead of picking).
+        bool sculptHandled = HandleSculptViewportInput(index, cam, min, size, hovered, aspect);
+
         // Click picking (left button, not on the gizmo).
-        if (clicked && hovered && !gizmoHover)
+        if (clicked && hovered && !gizmoHover && !sculptHandled)
         {
             _activeViewport = index;
             Vector2 mouse = io.MousePos;

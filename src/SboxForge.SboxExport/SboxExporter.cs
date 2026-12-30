@@ -3,7 +3,6 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using SboxForge.Core.Conversion;
 using SboxForge.Core.Document;
-using SboxForge.Core.Mesh;
 using SboxForge.SboxExport.Dmx;
 using SboxForge.SboxExport.Materials;
 using SboxForge.SboxExport.Models;
@@ -19,13 +18,14 @@ public sealed class ExportOptions
 {
     public string OutputDirectory { get; set; } = "";
     public string AddonIdent { get; set; } = "";
-    /// <summary>When true, files are written to OutputDirectory/&lt;AddonIdent&gt;. When false, OutputDirectory is the addon root.</summary>
+    /// <summary>When true, files are written to OutputDirectory/&lt;AddonIdent&gt;. When false, OutputDirectory is the project root.</summary>
     public bool CreateAddonSubfolder { get; set; } = true;
     public bool FlipNormalMapY { get; set; } = true;
     public bool WriteVmap { get; set; } = true;
     public bool WriteScene { get; set; } = true;
     public bool WriteSbproj { get; set; } = true;
     public bool CopyEntityMappings { get; set; } = true;
+    /// <summary>Retained for compatibility. s&amp;box compiles .vmap files itself when the project opens; SboxForge no longer runs resourcecompiler.</summary>
     public bool RunResourceCompiler { get; set; }
     public string? ResourceCompilerPath { get; set; }
     public string? SkyName { get; set; }
@@ -45,6 +45,7 @@ public sealed class ExportProgress
 
 public sealed class ExportResult
 {
+    /// <summary>Project root: contains &lt;ident&gt;.sbproj, Assets/, Config/ and the export report.</summary>
     public string AddonRoot { get; set; } = "";
     public string VmapPath { get; set; } = "";
     public string ScenePath { get; set; } = "";
@@ -65,7 +66,10 @@ public sealed class ExportResult
     public int GeneratedMaterialCount => Materials.Count(m => m.Generated);
 }
 
-/// <summary>Exports a MapDocument as a ready-to-mount s&amp;box addon: converted materials/models, .vmap, .scene, .sbproj and a report.</summary>
+/// <summary>
+/// Exports a MapDocument as an s&amp;box project: a valid .sbproj, everything under Assets/ (maps/*.vmap in binary
+/// DMX, scenes/*.scene, materials/*.vmat, models/*.vmdl compiled from OBJ) and an export report.
+/// </summary>
 public sealed class SboxExporter
 {
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -73,6 +77,13 @@ public sealed class SboxExporter
         WriteIndented = true,
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
+
+    private sealed class ModelUsage
+    {
+        public MapObject? Object;
+        public MapEntity? Entity;
+        public int Skin;
+    }
 
     public ExportResult Export(MapDocument document, VirtualFileSystem vfs, ExportOptions options, ImportReport? importReport = null,
         EntityMappingDatabase? mappings = null, IProgress<ExportProgress>? progress = null, CancellationToken ct = default)
@@ -98,9 +109,12 @@ public sealed class SboxExporter
             : Path.GetFullPath(options.OutputDirectory);
         addonRoot = Path.GetFullPath(addonRoot);
         result.AddonRoot = addonRoot;
+        // s&box only mounts files that live under <project>/Assets.
+        string assetsRoot = Path.Combine(addonRoot, "Assets");
         Directory.CreateDirectory(addonRoot);
+        Directory.CreateDirectory(assetsRoot);
         foreach (string sub in new[] { "materials", "models", "maps", "scenes", "Config" })
-            Directory.CreateDirectory(Path.Combine(addonRoot, sub));
+            Directory.CreateDirectory(Path.Combine(sub == "Config" ? addonRoot : assetsRoot, sub));
 
         // ------------------------------------------------------------ Entity mappings
         mappings ??= EntityMappingDatabase.LoadDefault();
@@ -132,11 +146,11 @@ public sealed class SboxExporter
         // ------------------------------------------------------------ Skybox name
         string skyName = (options.SkyName ?? FindSkyName(document)).Trim().ToLowerInvariant();
 
-        // ------------------------------------------------------------ Materials
+        // ------------------------------------------------------------ Materials (written under Assets/materials)
         Report(progress, "Converting materials", 0, 1, "");
         var materialOptions = new MaterialConvertOptions
         {
-            AddonRoot = addonRoot, FlipNormalMapY = options.FlipNormalMapY, SkyWidth = options.SkyWidth, SkyHeight = options.SkyHeight, MaxTextureSize = options.MaxTextureSize,
+            AddonRoot = assetsRoot, FlipNormalMapY = options.FlipNormalMapY, SkyWidth = options.SkyWidth, SkyHeight = options.SkyHeight, MaxTextureSize = options.MaxTextureSize,
         };
         var converter = new MaterialConverter(vfs, materialOptions);
         converter.EnsureFallback();
@@ -174,11 +188,31 @@ public sealed class SboxExporter
         }
         string skyMaterialPath = skyConv?.VmatPath ?? "";
 
-        // ------------------------------------------------------------ Models
+        // ------------------------------------------------------------ Models (OBJ + MTL + modeldoc30 VMDL)
         Report(progress, "Converting models", 0, 1, "");
         var modelSources = CollectModelSources(document);
+        // Source model key -> exported VMDL. Applied by VmapWriter while writing, never written into the document.
+        var modelMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         bool placeholderWritten = false;
         int modelDone = 0, modelTotal = System.Math.Max(1, modelSources.Count);
+
+        void WritePlaceholder()
+        {
+            if (placeholderWritten) return;
+            placeholderWritten = true;
+            const string vmdlRel = DefaultAssetResolver.MissingModelPath; // models/sboxforge/missing_model.vmdl
+            string stem = vmdlRel[..^".vmdl".Length];
+            // The OBJ's mtllib line must name the MTL file that is actually written next to it, or ModelDoc fails to compile it.
+            var placeholder = ObjModelExporter.CreatePlaceholder(_ => DefaultAssetResolver.FallbackMaterialPath, "missing_model_materials.mtl");
+            WriteText(assetsRoot, stem + ".obj", placeholder.ObjText);
+            WriteText(assetsRoot, stem + "_materials.mtl", placeholder.MtlText);
+            WriteText(assetsRoot, vmdlRel, ObjModelExporter.WriteVmdl(placeholder, stem["models/".Length..], stem + ".obj", "missing_model"));
+        }
+
+        // Record source model -> exported VMDL. The document keeps its Source model references (object AssetPath,
+        // entity "model" keys), so a second export converts the same models and writes the same props again.
+        void MapModel(string source, string vmdlRel) => modelMap[VmapWriter.ModelSourceKey(source)] = vmdlRel;
+
         foreach (var kv in modelSources)
         {
             ct.ThrowIfCancellationRequested();
@@ -187,103 +221,85 @@ public sealed class SboxExporter
             var usages = kv.Value;
             string normalized = NormalizeModelSource(source);
             string modelId = ModelId(normalized);
-            string glbRel = $"models/{modelId}.glb";
+            string vmdlRel = $"models/{modelId}.vmdl";
+            string objRel = $"models/{modelId}.obj";
+            string mtlRel = $"models/{modelId}_materials.mtl";
+            string leaf = modelId.Contains('/') ? modelId[(modelId.LastIndexOf('/') + 1)..] : modelId;
             Report(progress, "Converting models", modelDone, modelTotal, normalized);
             if (!vfs.Exists(normalized) && !vfs.Exists("models/" + normalized))
             {
                 result.MissingModels.Add(normalized);
                 result.Warnings.Add($"Model '{normalized}' was not found in the VFS; using the placeholder model.");
-                if (!placeholderWritten)
-                {
-                    string rel = DefaultAssetResolver.MissingModelPath;
-                    WriteBytes(addonRoot, rel, GlbExporter.CreatePlaceholder("missing_model"));
-                    WriteText(addonRoot, rel[..^4] + ".vmdl", VmdlWriter.Write(null, "sboxforge/missing_model", rel, Array.Empty<string>(), Array.Empty<string>()));
-                    placeholderWritten = true;
-                }
-                foreach (var u in usages) u.Object.AssetPath = DefaultAssetResolver.MissingModelPath;
+                WritePlaceholder();
+                MapModel(source, DefaultAssetResolver.MissingModelPath);
                 continue;
             }
             try
             {
                 var model = StudioModelExtractor.Extract(vfs, normalized, usages[0].Skin, includeCollision: true);
-                var convertedMaterials = new List<string>();
-                foreach (string m in model.Materials.Where(m => !string.IsNullOrWhiteSpace(m)).Distinct(StringComparer.OrdinalIgnoreCase))
-                {
-                    var mc = converter.Convert(m, "");
-                    convertedMaterials.Add(mc.VmatPath);
-                    if (!result.Materials.Any(x => string.Equals(x.SourceMaterial, mc.SourceMaterial, StringComparison.OrdinalIgnoreCase) && string.Equals(x.VmatPath, mc.VmatPath, StringComparison.OrdinalIgnoreCase)))
-                        result.Materials.Add(mc);
-                }
-                GlbMaterialInfo ResolveMaterial(string matId)
+                string ResolveMaterial(string matId)
                 {
                     string id = VmtLoader.NormalizeMaterialId(matId ?? "");
-                    if (id.Length == 0) return new GlbMaterialInfo("sboxforge/fallback");
+                    if (id.Length == 0) id = "sboxforge/fallback";
                     var mc = converter.Convert(id, "");
-                    mc.Images.TryGetValue("color", out byte[]? color);
-                    mc.Images.TryGetValue("normal", out byte[]? normal);
-                    string? alphaMode = mc.Translucent ? "BLEND" : (mc.AlphaTest ? "MASK" : null);
-                    return new GlbMaterialInfo(id, color, normal, 0f, 0.85f, mc.TwoSided || mc.Translucent, alphaMode);
+                    if (!result.Materials.Any(x => string.Equals(x.SourceMaterial, mc.SourceMaterial, StringComparison.OrdinalIgnoreCase) && string.Equals(x.VmatPath, mc.VmatPath, StringComparison.OrdinalIgnoreCase)))
+                        result.Materials.Add(mc);
+                    return mc.VmatPath;
                 }
-                byte[] glb = GlbExporter.Export(model, ResolveMaterial);
-                WriteBytes(addonRoot, glbRel, glb);
-                var collisionSummary = model.CollisionSolids.Select((c, i) => $"solid {i}: {c.Vertices.Count} vertices, {c.Triangles.Count} triangles").ToList();
-                WriteText(addonRoot, $"models/{modelId}.vmdl", VmdlWriter.Write(model, modelId, glbRel, convertedMaterials, collisionSummary));
+                var objExport = ObjModelExporter.Export(model, ResolveMaterial, leaf + "_materials.mtl");
+                if (objExport.TriangleCount == 0)
+                {
+                    // The StudioMDL has no drawable strips: keep the prop visible with the placeholder box instead.
+                    result.MissingModels.Add(normalized);
+                    result.Warnings.Add($"Model '{normalized}' has no renderable triangles; using the placeholder model.");
+                    WritePlaceholder();
+                    MapModel(source, DefaultAssetResolver.MissingModelPath);
+                    continue;
+                }
+                WriteText(assetsRoot, objRel, objExport.ObjText);
+                WriteText(assetsRoot, mtlRel, objExport.MtlText);
+                WriteText(assetsRoot, vmdlRel, ObjModelExporter.WriteVmdl(objExport, modelId, objRel, leaf));
                 result.ConvertedModels.Add(normalized);
                 foreach (string w in model.Warnings) result.Warnings.Add($"Model '{normalized}': {w}");
-                foreach (var u in usages) u.Object.AssetPath = glbRel;
+                MapModel(source, vmdlRel);
             }
             catch (Exception ex)
             {
                 result.MissingModels.Add(normalized);
                 result.Warnings.Add($"Model '{normalized}' could not be converted: {ex.Message}");
-                if (!placeholderWritten)
-                {
-                    string rel = DefaultAssetResolver.MissingModelPath;
-                    WriteBytes(addonRoot, rel, GlbExporter.CreatePlaceholder("missing_model"));
-                    WriteText(addonRoot, rel[..^4] + ".vmdl", VmdlWriter.Write(null, "sboxforge/missing_model", rel, Array.Empty<string>(), Array.Empty<string>()));
-                    placeholderWritten = true;
-                }
-                foreach (var u in usages) u.Object.AssetPath = DefaultAssetResolver.MissingModelPath;
+                WritePlaceholder();
+                MapModel(source, DefaultAssetResolver.MissingModelPath);
             }
         }
 
-        // ------------------------------------------------------------ Material remap
-        // Point every mesh at the VMAT that was actually written: generated stand-ins, repaired names and tool
-        // materials do not live at materials/<source id>.vmat, and a dangling reference would be a missing material in s&box.
-        var materialMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        // ------------------------------------------------------------ Material remap table
+        // Source material id -> VMAT that was actually written. Generated stand-ins, repaired names and tool materials
+        // do not live at materials/<source id>.vmat, and a dangling reference would be a missing material in s&box.
+        // VmapWriter applies this table while writing; the mesh materials in the document stay unchanged.
+        var sourceMaterialsOut = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var m in result.Materials)
         {
-            if (m.VmatPath.Length > 0) materialMap[m.SourceMaterial] = m.VmatPath;
-        }
-        foreach (var o in document.Objects)
-        {
-            for (int i = 0; i < o.Mesh.Materials.Count; i++)
-            {
-                string current = o.Mesh.Materials[i] ?? "";
-                string key;
-                if (current.Length == 0) key = "<empty>";
-                else if (current.StartsWith("materials/", StringComparison.OrdinalIgnoreCase)) key = SourceIdFromMappedPath(current);
-                else key = VmtLoader.NormalizeMaterialId(current);
-                if (key.Length == 0) continue;
-                if (materialMap.TryGetValue(key, out string? mapped) && !string.Equals(mapped, current, StringComparison.OrdinalIgnoreCase))
-                    o.Mesh.Materials[i] = mapped;
-            }
+            if (m.VmatPath.Length > 0) sourceMaterialsOut[m.SourceMaterial] = m.VmatPath;
         }
 
         // ------------------------------------------------------------ .vmap + .scene + .sbproj
         Report(progress, "Writing map files", 0, 3, "");
         if (options.WriteVmap)
         {
-            result.VmapPath = Path.Combine(addonRoot, "maps", mapName + ".vmap");
-            VmapWriter.Save(document, result.VmapPath, skyName, skyMaterialPath);
+            result.VmapPath = Path.Combine(assetsRoot, "maps", mapName + ".vmap");
+            var vmapWarnings = new List<string>();
+            VmapWriter.Save(document, result.VmapPath, skyName, skyMaterialPath, vmapWarnings, sourceMaterialsOut, modelMap);
+            result.Warnings.AddRange(vmapWarnings);
             Report(progress, "Writing map files", 1, 3, "vmap");
         }
         if (options.WriteScene)
         {
-            result.ScenePath = Path.Combine(addonRoot, "scenes", mapName + ".scene");
-            SceneWriter.Save(document, result.ScenePath, addonIdent, mapName, skyName, skyMaterialPath);
+            result.ScenePath = Path.Combine(assetsRoot, "scenes", mapName + ".scene");
+            SceneWriter.Save(result.ScenePath, mapName);
             Report(progress, "Writing map files", 2, 3, "scene");
         }
+        string startupSceneRel = $"scenes/{mapName}.scene";
+        string primaryAssetRel = $"maps/{mapName}.vmap";
         if (options.WriteSbproj)
         {
             result.SbprojPath = Path.Combine(addonRoot, addonIdent + ".sbproj");
@@ -298,7 +314,7 @@ public sealed class SboxExporter
             result.Files.Add(rel);
         }
         if (options.WriteSbproj)
-            WriteText(addonRoot, addonIdent + ".sbproj", BuildSbproj(addonIdent, document.Name, result.Files));
+            WriteText(addonRoot, addonIdent + ".sbproj", BuildSbproj(addonIdent, document.Name, startupSceneRel, primaryAssetRel));
 
         // ------------------------------------------------------------ Import report linkage + export report
         if (importReport != null)
@@ -314,22 +330,11 @@ public sealed class SboxExporter
         result.ReportPath = Path.Combine(addonRoot, "sboxforge_export_report.json");
         WriteText(addonRoot, "sboxforge_export_report.json", BuildReport(document, result, addonIdent, mapName, skyName, entityCount));
 
-        // ------------------------------------------------------------ Optional resourcecompiler run
+        // ------------------------------------------------------------ Resource compiler note
+        // s&box compiles .vmap sources into compiled map data when the project is opened in the editor.
         if (options.RunResourceCompiler && options.WriteVmap)
         {
-            string? compiler = ResourceCompilerBridge.FindCompiler(options.ResourceCompilerPath);
-            if (compiler == null)
-            {
-                result.Warnings.Add("resourcecompiler was not found; .vmap was kept as a text DMX source file (set the compiler path in Export settings).");
-            }
-            else
-            {
-                result.ResourceCompilerRan = true;
-                bool ok = ResourceCompilerBridge.Run(compiler, addonRoot, result.VmapPath, out string log);
-                result.ResourceCompilerSucceeded = ok;
-                if (!ok) result.Warnings.Add("resourcecompiler failed: " + FirstLines(log, 6));
-                else result.Files.Add("maps/" + mapName + "_c");
-            }
+            result.Warnings.Add("SboxForge no longer runs resourcecompiler; the s&box editor compiles the exported .vmap when the project is opened.");
         }
 
         result.ElapsedSeconds = sw.Elapsed.TotalSeconds;
@@ -410,20 +415,39 @@ public sealed class SboxExporter
         return s;
     }
 
-    private static Dictionary<string, List<(MapObject Object, int Skin)>> CollectModelSources(MapDocument doc)
+    private static Dictionary<string, List<ModelUsage>> CollectModelSources(MapDocument doc)
     {
-        var dict = new Dictionary<string, List<(MapObject, int)>>(StringComparer.OrdinalIgnoreCase);
+        var dict = new Dictionary<string, List<ModelUsage>>(StringComparer.OrdinalIgnoreCase);
+        void Add(string source, ModelUsage usage)
+        {
+            if (string.IsNullOrWhiteSpace(source)) return;
+            source = source.Trim();
+            if (!dict.TryGetValue(source, out var list)) { list = new List<ModelUsage>(); dict[source] = list; }
+            list.Add(usage);
+        }
+
         foreach (var o in doc.Objects)
         {
             string source = "";
             if (o.Tags.TryGetValue("model", out string? tagModel) && tagModel.Length > 0) source = tagModel;
-            else if (!string.IsNullOrWhiteSpace(o.AssetPath) && !o.AssetPath.EndsWith(".glb", StringComparison.OrdinalIgnoreCase) && !o.AssetPath.EndsWith(".vmdl", StringComparison.OrdinalIgnoreCase)) source = o.AssetPath;
+            else if (!string.IsNullOrWhiteSpace(o.AssetPath) && !o.AssetPath.EndsWith(".vmdl", StringComparison.OrdinalIgnoreCase) && !o.AssetPath.EndsWith(".glb", StringComparison.OrdinalIgnoreCase)) source = o.AssetPath;
             else if (!string.IsNullOrWhiteSpace(o.SourceMaterial) && (o.SourceMaterial.EndsWith(".mdl", StringComparison.OrdinalIgnoreCase) || o.SourceMaterial.StartsWith("models/", StringComparison.OrdinalIgnoreCase))) source = o.SourceMaterial;
             if (string.IsNullOrWhiteSpace(source)) continue;
             if (o.Kind != MapObjectKind.StaticProp && !source.EndsWith(".mdl", StringComparison.OrdinalIgnoreCase) && !source.StartsWith("models/", StringComparison.OrdinalIgnoreCase)) continue;
             int skin = int.TryParse(o.Tags.GetValueOrDefault("skin", "0"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed) ? parsed : 0;
-            if (!dict.TryGetValue(source, out var list)) { list = new List<(MapObject, int)>(); dict[source] = list; }
-            list.Add((o, skin));
+            Add(source, new ModelUsage { Object = o, Skin = skin });
+        }
+
+        // Point/brush prop entities (prop_dynamic, prop_physics, ...) carry a model key too.
+        foreach (var e in doc.Entities)
+        {
+            string cls = (e.ClassName ?? "").ToLowerInvariant();
+            if (!cls.StartsWith("prop_", StringComparison.Ordinal) || e.IsBrushEntity) continue;
+            string model = (e.Get("model") ?? e.Get("Model") ?? "").Trim();
+            if (model.Length == 0 || model.EndsWith(".vmdl", StringComparison.OrdinalIgnoreCase)) continue;
+            int skin = (int)e.GetFloat("skin", 0f);
+            if (skin == 0) skin = (int)e.GetFloat("Skin", 0f);
+            Add(model, new ModelUsage { Entity = e, Skin = skin });
         }
         return dict;
     }
@@ -452,42 +476,38 @@ public sealed class SboxExporter
         return s.Length == 0 ? "_" : s;
     }
 
-    private static void WriteText(string addonRoot, string relativePath, string text)
+    private static void WriteText(string root, string relativePath, string text)
     {
-        string full = Path.Combine(addonRoot, relativePath.Replace('/', Path.DirectorySeparatorChar));
+        string full = Path.Combine(root, relativePath.Replace('/', Path.DirectorySeparatorChar));
         Directory.CreateDirectory(Path.GetDirectoryName(full)!);
         File.WriteAllText(full, text);
     }
 
-    private static void WriteBytes(string addonRoot, string relativePath, byte[] bytes)
+    /// <summary>Builds a valid .sbproj (ProjectConfig layout: Resources must be null or a string, never an array).</summary>
+    private static string BuildSbproj(string ident, string title, string startupSceneRel, string primaryAssetRel)
     {
-        string full = Path.Combine(addonRoot, relativePath.Replace('/', Path.DirectorySeparatorChar));
-        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-        File.WriteAllBytes(full, bytes);
-    }
-
-    private static string FirstLines(string text, int count)
-    {
-        if (string.IsNullOrWhiteSpace(text)) return "(no output)";
-        var lines = text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        return string.Join(" | ", lines.Take(count));
-    }
-
-    private static string BuildSbproj(string ident, string title, List<string> files)
-    {
-        var resourcePaths = files.Where(f => f.EndsWith(".vmat", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".vmdl", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".vmap", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".scene", StringComparison.OrdinalIgnoreCase))
-            .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToList();
         var dto = new Dictionary<string, object?>
         {
             ["Title"] = title,
             ["Type"] = "addon",
             ["Org"] = "local",
+            ["OrgTitle"] = "",
             ["Ident"] = ident,
-            ["Tags"] = new[] { "map", "source1", "sboxforge" },
             ["Schema"] = 1,
             ["IncludeSourceFiles"] = false,
-            ["Resources"] = resourcePaths,
-            ["Metadata"] = new Dictionary<string, object?> { ["Compiler"] = "SboxForge 1.0", ["GeneratedBy"] = "SboxForge" },
+            ["Resources"] = null,
+            ["PackageReferences"] = Array.Empty<string>(),
+            ["EditorReferences"] = null,
+            ["IsWhitelistDisabled"] = false,
+            ["PublishUsedAssetsOnly"] = false,
+            ["Metadata"] = new Dictionary<string, object?>
+            {
+                ["Compiler"] = "SboxForge 1.0",
+                ["GeneratedBy"] = "SboxForge",
+                ["StartupScene"] = startupSceneRel,
+                ["PrimaryAsset"] = primaryAssetRel,
+            },
+            ["AI"] = new Dictionary<string, object?> { ["EnableMcpCommunication"] = true },
         };
         return JsonSerializer.Serialize(dto, JsonOptions);
     }
@@ -515,6 +535,7 @@ public sealed class SboxExporter
             ["warnings"] = result.Warnings,
             ["errors"] = result.Errors,
             ["files"] = result.Files.OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToList(),
+            ["project_file"] = result.SbprojPath.Length > 0 ? Path.GetRelativePath(result.AddonRoot, result.SbprojPath).Replace('\\', '/') : "",
             ["vmap"] = result.VmapPath.Length > 0 ? Path.GetRelativePath(result.AddonRoot, result.VmapPath).Replace('\\', '/') : "",
             ["scene"] = result.ScenePath.Length > 0 ? Path.GetRelativePath(result.AddonRoot, result.ScenePath).Replace('\\', '/') : "",
             ["resourcecompiler"] = new Dictionary<string, object?> { ["ran"] = result.ResourceCompilerRan, ["succeeded"] = result.ResourceCompilerSucceeded },

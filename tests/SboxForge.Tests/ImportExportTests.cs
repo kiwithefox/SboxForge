@@ -123,7 +123,7 @@ public class ImportExportTests
 
             var propObj = Assert.Single(doc.Objects, o => o.Kind == MapObjectKind.StaticProp);
             Assert.Equal("Static Props", propObj.Layer);
-            Assert.Equal("models/sboxforge/missing_model.glb", propObj.AssetPath);
+            Assert.Equal("models/sboxforge/missing_model.vmdl", propObj.AssetPath);
             Assert.Equal("models/props_c17/oildrum001.mdl", propObj.Tags["model"]);
             Assert.Equal(30f, SourceAngles.FromQuaternion(propObj.Transform.Rotation).Yaw, 1);
             Assert.Equal("StaticProp", propObj.Tags["mapped_class"]);
@@ -231,151 +231,128 @@ public class ImportExportTests
             Assert.True(File.Exists(export.ScenePath));
             Assert.True(File.Exists(export.SbprojPath));
             Assert.True(File.Exists(export.ReportPath));
-            Assert.Equal(Path.Combine(export.AddonRoot, "maps", "synthetic_room.vmap"), export.VmapPath);
-            Assert.Equal(Path.Combine(export.AddonRoot, "scenes", "synthetic_room.scene"), export.ScenePath);
+            Assert.Equal(Path.Combine(export.AddonRoot, "Assets", "maps", "synthetic_room.vmap"), export.VmapPath);
+            Assert.Equal(Path.Combine(export.AddonRoot, "Assets", "scenes", "synthetic_room.scene"), export.ScenePath);
 
             string P(string rel) => Path.Combine(export.AddonRoot, rel.Replace('/', Path.DirectorySeparatorChar));
+            string A(string rel) => P("Assets/" + rel);
             Assert.True(File.Exists(P("Config/entity_mappings.json")));
-            Assert.True(File.Exists(P("materials/sboxforge/fallback.vmat")));
-            Assert.True(File.Exists(P("materials/sboxforge/fallback_color.png")));
-            Assert.True(File.Exists(P("materials/wall/wall.vmat")));
-            Assert.True(File.Exists(P("materials/wall/wall_color.png")));
-            Assert.True(File.Exists(P("materials/wall/wall_normal.png")));
-            Assert.True(File.Exists(P("materials/floor/floor.vmat")));
-            Assert.True(File.Exists(P("materials/floor/floor_color.png")));
-            Assert.True(File.Exists(P("materials/floor/floor_translucency.png")));
-            Assert.True(File.Exists(P("materials/patch/wall_patch.vmat")));
-            Assert.True(File.Exists(P("materials/sboxforge/tools_toolstrigger.vmat")));
-            Assert.True(File.Exists(P("materials/sboxforge/tools_toolstrigger_color.png")));
-            Assert.True(File.Exists(P("materials/skybox/sky_test.vmat")));
-            Assert.True(File.Exists(P("materials/skybox/sky_test.png")));
-            Assert.True(File.Exists(P("models/sboxforge/missing_model.glb")));
-            Assert.True(File.Exists(P("models/sboxforge/missing_model.vmdl")));
+            Assert.True(File.Exists(A("materials/sboxforge/fallback.vmat")));
+            Assert.True(File.Exists(A("materials/sboxforge/fallback_color.png")));
+            Assert.True(File.Exists(A("materials/wall/wall.vmat")));
+            Assert.True(File.Exists(A("materials/wall/wall_color.png")));
+            Assert.True(File.Exists(A("materials/wall/wall_normal.png")));
+            Assert.True(File.Exists(A("materials/floor/floor.vmat")));
+            Assert.True(File.Exists(A("materials/floor/floor_color.png")));
+            Assert.True(File.Exists(A("materials/floor/floor_translucency.png")));
+            Assert.True(File.Exists(A("materials/patch/wall_patch.vmat")));
+            Assert.True(File.Exists(A("materials/sboxforge/tools_toolstrigger.vmat")));
+            Assert.True(File.Exists(A("materials/sboxforge/tools_toolstrigger_color.png")));
+            Assert.True(File.Exists(A("materials/skybox/sky_test.vmat")));
+            Assert.True(File.Exists(A("materials/skybox/sky_test.png")));
+            Assert.True(File.Exists(A("models/sboxforge/missing_model.obj")));
+            Assert.True(File.Exists(A("models/sboxforge/missing_model_materials.mtl")));
+            Assert.True(File.Exists(A("models/sboxforge/missing_model.vmdl")));
+            Assert.False(File.Exists(A("models/sboxforge/missing_model.glb")));
+            // The placeholder OBJ must point at the MTL file that is written next to it (ModelDoc needs both).
+            Assert.Contains("mtllib missing_model_materials.mtl", File.ReadAllText(A("models/sboxforge/missing_model.obj")));
 
             // PNG sanity (signature bytes 89 50 4E 47).
-            byte[] png = File.ReadAllBytes(P("materials/wall/wall_color.png"));
+            byte[] png = File.ReadAllBytes(A("materials/wall/wall_color.png"));
             Assert.Equal(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }, png.Take(8).ToArray());
 
-            // VMAT content checks.
-            string wallVmat = File.ReadAllText(P("materials/wall/wall.vmat"));
+            // VMAT content checks (only variables and features the s&box shaders declare).
+            string wallVmat = File.ReadAllText(A("materials/wall/wall.vmat"));
             Assert.Contains("shader \"shaders/complex.shader\"", wallVmat);
             Assert.Contains("TextureColor \"materials/wall/wall_color.png\"", wallVmat);
             Assert.Contains("TextureNormal \"materials/wall/wall_normal.png\"", wallVmat);
-            Assert.Contains("F_TRANSLUCENT 0", wallVmat);
+            Assert.DoesNotContain("F_TRANSLUCENT", wallVmat);
+            Assert.DoesNotContain("F_UNLIT", wallVmat);
+            Assert.DoesNotContain("g_flRoughnessScale \"", wallVmat);
             Assert.Contains("g_vColorTint \"[1.000000 1.000000 1.000000 0.000000]\"", wallVmat);
             Assert.Contains("Generated by SboxForge from materials/wall/wall.vmt", wallVmat);
 
-            string patchVmat = File.ReadAllText(P("materials/patch/wall_patch.vmat"));
+            string patchVmat = File.ReadAllText(A("materials/patch/wall_patch.vmat"));
             Assert.Contains("g_vColorTint \"[1.000000 0.500000 0.200000 0.000000]\"", patchVmat);
             Assert.Contains("TextureNormal \"materials/patch/wall_patch_normal.png\"", patchVmat);
 
-            string floorVmat = File.ReadAllText(P("materials/floor/floor.vmat"));
+            string floorVmat = File.ReadAllText(A("materials/floor/floor.vmat"));
             Assert.Contains("F_TRANSLUCENT 1", floorVmat);
             Assert.Contains("TextureTranslucency \"materials/floor/floor_translucency.png\"", floorVmat);
             Assert.Contains("g_vColorTint \"[0.900000 0.850000 0.800000 0.000000]\"", floorVmat);
 
-            string toolVmat = File.ReadAllText(P("materials/sboxforge/tools_toolstrigger.vmat"));
+            string toolVmat = File.ReadAllText(A("materials/sboxforge/tools_toolstrigger.vmat"));
+            Assert.Contains("shader \"shaders/standard.shader_c\"", toolVmat);
             Assert.Contains("F_UNLIT 1", toolVmat);
             Assert.Contains("materials/sboxforge/tools_toolstrigger_color.png", toolVmat);
 
-            string skyVmat = File.ReadAllText(P("materials/skybox/sky_test.vmat"));
+            string skyVmat = File.ReadAllText(A("materials/skybox/sky_test.vmat"));
             Assert.Contains("shader \"shaders/sky.shader\"", skyVmat);
             Assert.Contains("SkyTexture \"materials/skybox/sky_test.png\"", skyVmat);
             Assert.Contains("F_TEXTURE_FORMAT2 1", skyVmat);
 
-            // .vmap KeyValues2 DMX checks.
-            string vmap = File.ReadAllText(export.VmapPath);
-            Assert.StartsWith("<!-- dmx encoding keyvalues2_noids 1 format dmx 14 -->", vmap);
-            Assert.Contains("<cdme_map", vmap);
-            Assert.Contains("\"addon_ident\" \"string\" \"sboxforge_synthetic\"", vmap);
-            Assert.Contains("\"skybox\" \"string\" \"sky_test\"", vmap);
-            Assert.Contains("\"skybox_material\" \"string\" \"materials/skybox/sky_test.vmat\"", vmap);
-            Assert.Contains("<cdme_polygonmesh", vmap);
-            Assert.Contains("\"CDmePolygonMesh\"", vmap);
-            Assert.Contains("<cdme_vertex_stream", vmap);
-            Assert.Contains("\"semantic\" \"string\" \"position\"", vmap);
-            Assert.Contains("\"semantic\" \"string\" \"texcoord\"", vmap);
-            Assert.Contains("<cdme_face_stream", vmap);
-            Assert.Contains("\"semantic\" \"string\" \"face\"", vmap);
-            Assert.Contains("\"face_vertex_counts\" \"int_array\"", vmap);
-            Assert.Contains("<cdme_game_entity", vmap);
-            Assert.Contains("\"classname\" \"string\" \"light_environment\"", vmap);
-            Assert.Contains("\"mapped_class\" \"string\" \"DirectionalLight\"", vmap);
-            Assert.Contains("\"kind\" \"string\" \"Displacement\"", vmap);
-            Assert.Contains("\"kind\" \"string\" \"Trigger\"", vmap);
-            Assert.Contains("\"kind\" \"string\" \"StaticProp\"", vmap);
-            Assert.Contains("\"material\" \"string\" \"materials/wall/wall.vmat\"", vmap);
-            Assert.Contains("\"material\" \"string\" \"materials/patch/wall_patch.vmat\"", vmap);
-            Assert.Contains("\"output\" \"string\" \"OnTrigger\"", vmap);
-            int polygonMeshes = CountOccurrences(vmap, "<cdme_polygonmesh");
-            Assert.Equal(9, polygonMeshes);
-            Assert.Equal(7, CountOccurrences(vmap, "<cdme_game_entity"));
-            Assert.True(CountOccurrences(vmap, "<cdme_material_layer") >= 7);
+            // .vmap binary DMX 9 checks (real s&box vmap format).
+            byte[] vmapBytes = File.ReadAllBytes(export.VmapPath);
+            string vmapHeader = Encoding.UTF8.GetString(vmapBytes, 0, System.Math.Min(64, vmapBytes.Length));
+            Assert.StartsWith("<!-- dmx encoding binary 9 format vmap 29 -->\n\0", vmapHeader);
+            string vmap = Encoding.UTF8.GetString(vmapBytes);
+            Assert.Contains("CMapRootElement", vmap);
+            Assert.Contains("CMapWorld", vmap);
+            Assert.Contains("CMapMesh", vmap);
+            Assert.Contains("CDmePolygonMesh", vmap);
+            Assert.Contains("CMapEntity", vmap);
+            Assert.Contains("CDmePolygonMeshSubdivisionData", vmap);
+            Assert.Contains("materials/wall/wall.vmat", vmap);
+            Assert.Contains("materials/patch/wall_patch.vmat", vmap);
+            Assert.Contains("materials/skybox/sky_test.vmat", vmap);
+            Assert.Contains("light_environment", vmap);
+            Assert.Contains("info_player_start", vmap);
+            Assert.Contains("prop_dynamic", vmap);
+            Assert.Contains("env_sky", vmap);
+            Assert.Contains("models/sboxforge/missing_model.vmdl", vmap);
+            Assert.DoesNotContain("logic_relay", vmap);
+            Assert.DoesNotContain("custom_mod_entity", vmap);
+            Assert.DoesNotContain("<cdme_map", vmap);
 
-            // The displacement's colour stream must be opaque white: Source vertex alpha is a blend weight, not
-            // opacity, and the fixture's displacement carries alpha values below 1.
-            string dispBlock = vmap.Split("<cdme_polygonmesh").First(b => b.Contains("\"kind\" \"string\" \"Displacement\""));
-            int colorSemantic = dispBlock.IndexOf("\"semantic\" \"string\" \"color\"", StringComparison.Ordinal);
-            Assert.True(colorSemantic > 0);
-            int colorStart = dispBlock.IndexOf('[', colorSemantic);
-            int colorEnd = dispBlock.IndexOf(']', colorStart);
-            var colorValues = dispBlock[(colorStart + 1)..colorEnd]
-                .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
-                .Select(s => double.Parse(s, System.Globalization.CultureInfo.InvariantCulture)).ToList();
-            Assert.True(colorValues.Count > 0 && colorValues.Count % 4 == 0);
-            for (int i = 0; i < colorValues.Count; i += 4)
-            {
-                Assert.Equal(1.0, colorValues[i], 3);
-                Assert.Equal(1.0, colorValues[i + 1], 3);
-                Assert.Equal(1.0, colorValues[i + 2], 3);
-                Assert.Equal(1.0, colorValues[i + 3], 3);
-            }
-
-            // .scene JSON checks.
+            // .scene JSON checks: real s&box ResourceVersion 3 scene with a Sandbox.MapInstance root.
             using (var sceneDoc = JsonDocument.Parse(File.ReadAllText(export.ScenePath)))
             {
                 var root = sceneDoc.RootElement;
-                Assert.Equal(2, root.GetProperty("ResourceVersion").GetInt32());
-                Assert.Equal("synthetic_room", root.GetProperty("MapName").GetString());
-                Assert.Equal("sboxforge_synthetic", root.GetProperty("AddonIdent").GetString());
-                Assert.Equal("sky_test", root.GetProperty("Skybox").GetProperty("Name").GetString());
-                Assert.Equal("materials/skybox/sky_test.vmat", root.GetProperty("Skybox").GetProperty("Material").GetString());
+                Assert.Equal(3, root.GetProperty("ResourceVersion").GetInt32());
+                Assert.Equal(3, root.GetProperty("__version").GetInt32());
                 var gameObjects = root.GetProperty("GameObjects");
-                Assert.Equal(14, gameObjects.GetArrayLength());
-                int meshComponents = 0, entityComponents = 0;
-                var mappedClasses = new HashSet<string>();
-                foreach (var go in gameObjects.EnumerateArray())
-                {
-                    Assert.False(string.IsNullOrEmpty(go.GetProperty("__guid").GetString()));
-                    foreach (var comp in go.GetProperty("Components").EnumerateArray())
-                    {
-                        string? type = comp.GetProperty("__type").GetString();
-                        if (type == "Sandbox.MapMesh") meshComponents++;
-                        if (type == "Sandbox.MapEntity")
-                        {
-                            entityComponents++;
-                            mappedClasses.Add(comp.GetProperty("MappedClass").GetString() ?? "");
-                        }
-                    }
-                }
-                Assert.Equal(9, meshComponents);
-                Assert.Equal(7, entityComponents);
-                Assert.Contains("DirectionalLight", mappedClasses);
-                Assert.Contains("PlayerSpawn", mappedClasses);
-                Assert.Contains("StaticProp", mappedClasses);
-                Assert.Contains("LogicRelay", mappedClasses);
+                var mapGo = Assert.Single(gameObjects.EnumerateArray());
+                Assert.Equal("Map", mapGo.GetProperty("Name").GetString());
+                Assert.Equal(2, mapGo.GetProperty("__version").GetInt32());
+                Assert.Empty(mapGo.GetProperty("Children").EnumerateArray());
+                var comp = Assert.Single(mapGo.GetProperty("Components").EnumerateArray());
+                Assert.Equal("Sandbox.MapInstance", comp.GetProperty("__type").GetString());
+                Assert.Equal("maps/synthetic_room.vmap", comp.GetProperty("MapName").GetString());
+                Assert.True(comp.GetProperty("EnableCollision").GetBoolean());
+                Assert.Equal(0, root.GetProperty("__references").GetArrayLength());
+                Assert.True(root.GetProperty("SceneProperties").GetProperty("WantsSystemScene").GetBoolean());
+                string sceneText = File.ReadAllText(export.ScenePath);
+                Assert.DoesNotContain("SboxForge.", sceneText);
+                Assert.DoesNotContain("Sandbox.MapMesh", sceneText);
             }
 
-            // .sbproj checks.
+            // .sbproj checks: ProjectConfig layout; Resources must be null (not an array), or the editor rejects the project.
             using (var projDoc = JsonDocument.Parse(File.ReadAllText(export.SbprojPath)))
             {
-                Assert.Equal("addon", projDoc.RootElement.GetProperty("Type").GetString());
-                Assert.Equal("sboxforge_synthetic", projDoc.RootElement.GetProperty("Ident").GetString());
-                var resources = projDoc.RootElement.GetProperty("Resources").EnumerateArray().Select(e => e.GetString() ?? "").ToList();
-                Assert.Contains("maps/synthetic_room.vmap", resources);
-                Assert.Contains("scenes/synthetic_room.scene", resources);
-                Assert.Contains("materials/wall/wall.vmat", resources);
-                Assert.Contains("models/sboxforge/missing_model.vmdl", resources);
+                var root = projDoc.RootElement;
+                Assert.Equal("addon", root.GetProperty("Type").GetString());
+                Assert.Equal("local", root.GetProperty("Org").GetString());
+                Assert.Equal("sboxforge_synthetic", root.GetProperty("Ident").GetString());
+                Assert.Equal(1, root.GetProperty("Schema").GetInt32());
+                Assert.False(root.GetProperty("IncludeSourceFiles").GetBoolean());
+                Assert.Equal(JsonValueKind.Null, root.GetProperty("Resources").ValueKind);
+                Assert.Equal(0, root.GetProperty("PackageReferences").GetArrayLength());
+                Assert.Equal(JsonValueKind.Null, root.GetProperty("EditorReferences").ValueKind);
+                Assert.False(root.GetProperty("IsWhitelistDisabled").GetBoolean());
+                var meta = root.GetProperty("Metadata");
+                Assert.Equal("scenes/synthetic_room.scene", meta.GetProperty("StartupScene").GetString());
+                Assert.Equal("maps/synthetic_room.vmap", meta.GetProperty("PrimaryAsset").GetString());
+                Assert.True(root.GetProperty("AI").GetProperty("EnableMcpCommunication").GetBoolean());
             }
 
             // Export report JSON checks.
@@ -400,9 +377,12 @@ public class ImportExportTests
             Assert.True(floorResult.Translucent);
             Assert.Contains("materials/floor/floor_translucency.png", floorResult.Textures);
             Assert.Contains("models/props_c17/oildrum001.mdl", export.MissingModels);
-            Assert.Contains("models/sboxforge/missing_model.glb", export.Files);
+            Assert.Contains("Assets/models/sboxforge/missing_model.vmdl", export.Files);
+            Assert.Contains("Assets/models/sboxforge/missing_model.obj", export.Files);
             Assert.Contains(export.Warnings, w => w.Contains("oildrum001", StringComparison.OrdinalIgnoreCase));
-            Assert.Contains("models/sboxforge/missing_model.glb", doc.Objects.First(o => o.Kind == MapObjectKind.StaticProp).AssetPath);
+            // Export must not rewrite the document: static props keep their Source model tags.
+            Assert.Equal("models/props_c17/oildrum001.mdl", doc.Objects.First(o => o.Kind == MapObjectKind.StaticProp).Tags["model"]);
+            Assert.Contains(export.Warnings, w => w.Contains("have no s&box equivalent") && w.Contains("custom_mod_entity"));
 
             // Import report is updated with conversion outcomes.
             Assert.Contains("wall/wall", report.ConvertedMaterials);
@@ -434,10 +414,12 @@ public class ImportExportTests
             Assert.True(export.Succeeded, string.Join("; ", export.Errors) + " " + string.Join("; ", export.Warnings));
             Assert.True(File.Exists(export.VmapPath));
             Assert.True(File.Exists(export.ScenePath));
-            string vmap = File.ReadAllText(export.VmapPath);
-            Assert.Contains("\"skybox\" \"string\" \"sky_test\"", vmap);
-            Assert.Contains("\"mapped_class\" \"string\" \"DirectionalLight\"", vmap);
-            Assert.Contains("<cdme_polygonmesh", vmap);
+            byte[] vmapBytes = File.ReadAllBytes(export.VmapPath);
+            Assert.StartsWith("<!-- dmx encoding binary 9 format vmap 29 -->", Encoding.UTF8.GetString(vmapBytes, 0, System.Math.Min(64, vmapBytes.Length)));
+            string vmap = Encoding.UTF8.GetString(vmapBytes);
+            Assert.Contains("CDmePolygonMesh", vmap);
+            Assert.Contains("materials/skybox/sky_test.vmat", vmap);
+            Assert.Contains("light_environment", vmap);
             Assert.Equal(5, export.Materials.Count);
             vfs.Dispose();
         }
@@ -468,21 +450,25 @@ public class ImportExportTests
             Assert.Equal(1, result.GeneratedMaterialCount);
             Assert.Equal(0, result.FallbackMaterialCount);
             string P(string rel) => Path.Combine(result.AddonRoot, rel.Replace('/', Path.DirectorySeparatorChar));
-            Assert.True(File.Exists(P(fb.VmatPath)));
+            string A(string rel) => P("Assets/" + rel);
+            Assert.True(File.Exists(A(fb.VmatPath)));
             string standInColor = fb.Textures.Single();
-            Assert.True(File.Exists(P(standInColor)));
-            Assert.Contains("TextureColor \"" + standInColor + "\"", File.ReadAllText(P(fb.VmatPath)));
+            Assert.True(File.Exists(A(standInColor)));
+            Assert.Contains("TextureColor \"" + standInColor + "\"", File.ReadAllText(A(fb.VmatPath)));
             Assert.Contains(fb.Warnings, w => w.Contains("stand-in", StringComparison.OrdinalIgnoreCase));
             // The exported map must reference the generated VMAT, not the source path that does not exist.
-            string vmapText = File.ReadAllText(result.VmapPath);
+            string vmapText = Encoding.UTF8.GetString(File.ReadAllBytes(result.VmapPath));
             Assert.Contains(fb.VmatPath, vmapText);
             Assert.DoesNotContain("materials/missing/thing.vmat", vmapText);
             // The generic fallback assets are still written for unexpected conversion failures.
-            Assert.True(File.Exists(P("materials/sboxforge/fallback.vmat")));
-            Assert.True(File.Exists(P("materials/sboxforge/fallback_color.png")));
+            Assert.True(File.Exists(A("materials/sboxforge/fallback.vmat")));
+            Assert.True(File.Exists(A("materials/sboxforge/fallback_color.png")));
             Assert.Contains("models/does/not/exist.mdl", result.MissingModels);
-            Assert.Equal("models/sboxforge/missing_model.glb", prop.AssetPath);
-            Assert.True(File.Exists(P("models/sboxforge/missing_model.glb")));
+            Assert.Equal("", prop.AssetPath); // export resolves the model while writing the vmap; the document is unchanged
+            Assert.True(File.Exists(A("models/sboxforge/missing_model.vmdl")));
+            Assert.True(File.Exists(A("models/sboxforge/missing_model.obj")));
+            Assert.Contains("prop_dynamic", vmapText);
+            Assert.Contains("models/sboxforge/missing_model.vmdl", vmapText);
             Assert.Contains(result.Warnings, w => w.Contains("was not found", StringComparison.OrdinalIgnoreCase));
 
             // Empty output directory is a clean error, not an exception.
@@ -494,7 +480,7 @@ public class ImportExportTests
     }
 
     [Fact]
-    public void GlbAndVmdlExporters_ProduceValidGltf2Container()
+    public void ObjAndVmdlExporters_ProduceModelDocSources()
     {
         var model = new StudioModel { Name = "tri_model", SourcePath = "models/test/tri.mdl", Mass = 25f };
         var part = new StudioBodyPart { Name = "body" };
@@ -505,69 +491,41 @@ public class ImportExportTests
         mesh.Indices.AddRange(new[] { 0, 1, 2 });
         part.Meshes.Add(mesh);
         model.BodyParts.Add(part);
-        byte[] colorPng = RgbaImage.Solid(4, 4, 200, 50, 50).ToPngBytes();
 
-        byte[] glb = GlbExporter.Export(model, id =>
+        var obj = ObjModelExporter.Export(model, id =>
         {
             Assert.Equal("test/mat", id);
-            return new GlbMaterialInfo(id, colorPng, null, 0f, 0.85f, true);
-        });
-        Assert.True(glb.Length > 200);
-        Assert.Equal("glTF", Encoding.ASCII.GetString(glb, 0, 4));
-        Assert.Equal(2u, BinaryPrimitives.ReadUInt32LittleEndian(glb.AsSpan(4, 4)));
-        Assert.Equal((uint)glb.Length, BinaryPrimitives.ReadUInt32LittleEndian(glb.AsSpan(8, 4)));
-        uint jsonLen = BinaryPrimitives.ReadUInt32LittleEndian(glb.AsSpan(12, 4));
-        Assert.Equal(0x4E4F534Au, BinaryPrimitives.ReadUInt32LittleEndian(glb.AsSpan(16, 4)));
-        Assert.Equal(0u, jsonLen % 4);
-        string jsonText = Encoding.UTF8.GetString(glb, 20, (int)jsonLen);
-        using (var doc = JsonDocument.Parse(jsonText))
-        {
-            var root = doc.RootElement;
-            Assert.Equal("2.0", root.GetProperty("asset").GetProperty("version").GetString());
-            Assert.Equal("SboxForge 1.0", root.GetProperty("asset").GetProperty("generator").GetString());
-            Assert.Equal(0, root.GetProperty("scene").GetInt32());
-            Assert.Equal("tri_model", root.GetProperty("nodes")[0].GetProperty("name").GetString());
-            Assert.Equal("tri_model", root.GetProperty("meshes")[0].GetProperty("name").GetString());
-            var prim = root.GetProperty("meshes")[0].GetProperty("primitives")[0];
-            Assert.Equal(4, prim.GetProperty("mode").GetInt32());
-            Assert.True(prim.GetProperty("attributes").TryGetProperty("POSITION", out _));
-            Assert.True(prim.TryGetProperty("NORMAL", out _) == false);
-            Assert.True(prim.GetProperty("attributes").TryGetProperty("NORMAL", out _));
-            Assert.True(prim.GetProperty("attributes").TryGetProperty("TEXCOORD_0", out _));
-            Assert.Equal("test/mat", root.GetProperty("materials")[0].GetProperty("name").GetString());
-            Assert.Equal("image/png", root.GetProperty("images")[0].GetProperty("mimeType").GetString());
-            Assert.Equal(4, root.GetProperty("accessors").GetArrayLength());
-            // Source Z-up → glTF Y-up: (x, y, z) → (x, z, -y).
-            var posAccessor = root.GetProperty("accessors")[0];
-            Assert.Equal(0, posAccessor.GetProperty("min")[1].GetSingle(), 3);
-            Assert.Equal(-50, posAccessor.GetProperty("min")[2].GetSingle(), 3);
-            Assert.Equal(100, posAccessor.GetProperty("max")[0].GetSingle(), 3);
-            Assert.Equal(3, posAccessor.GetProperty("count").GetInt32());
-        }
-        int binHeader = 20 + (int)jsonLen;
-        uint binLen = BinaryPrimitives.ReadUInt32LittleEndian(glb.AsSpan(binHeader, 4));
-        Assert.Equal(0x004E4942u, BinaryPrimitives.ReadUInt32LittleEndian(glb.AsSpan(binHeader + 4, 4)));
-        Assert.True(binLen > 0);
-        Assert.Equal(binHeader + 8 + (int)binLen, glb.Length);
+            return "materials/test/mat.vmat";
+        }, "tri_materials.mtl");
+        Assert.Equal(1, obj.TriangleCount);
+        Assert.Equal(new[] { "mat_0" }, obj.Slots);
+        Assert.Equal(new[] { "materials/test/mat.vmat" }, obj.Materials);
+        Assert.Contains("mtllib tri_materials.mtl", obj.ObjText);
+        Assert.Contains("o mat_0", obj.ObjText);
+        Assert.Contains("usemtl mat_0", obj.ObjText);
+        Assert.Contains("newmtl mat_0", obj.MtlText);
+        // Source clockwise triangles become counter-clockwise OBJ faces: corners 1 and 2 swap places.
+        Assert.Contains("v 0 0 0\nv 0 50 0\nv 100 0 0\n", obj.ObjText.Replace("\r\n", "\n"));
+        Assert.Contains("f 1/1/1 2/2/2 3/3/3", obj.ObjText);
+        Assert.Contains("v 100 0 0", obj.ObjText);
+        Assert.Contains("vt 1 1", obj.ObjText);
+        Assert.Contains("vn 0 0 1", obj.ObjText);
 
-        byte[] placeholder = GlbExporter.CreatePlaceholder("box_placeholder");
-        Assert.Equal("glTF", Encoding.ASCII.GetString(placeholder, 0, 4));
-        Assert.Equal((uint)placeholder.Length, BinaryPrimitives.ReadUInt32LittleEndian(placeholder.AsSpan(8, 4)));
-        uint pjsonLen = BinaryPrimitives.ReadUInt32LittleEndian(placeholder.AsSpan(12, 4));
-        using (var pdoc = JsonDocument.Parse(Encoding.UTF8.GetString(placeholder, 20, (int)pjsonLen)))
-        {
-            Assert.Contains("box_placeholder", pdoc.RootElement.GetProperty("nodes")[0].GetProperty("name").GetString());
-            Assert.Equal(3, pdoc.RootElement.GetProperty("meshes")[0].GetProperty("primitives")[0].GetProperty("attributes").EnumerateObject().Count());
-            Assert.Equal(36, pdoc.RootElement.GetProperty("accessors")[3].GetProperty("count").GetInt32());
-        }
+        var placeholder = ObjModelExporter.CreatePlaceholder(_ => "materials/sboxforge/fallback.vmat", "box_materials.mtl");
+        Assert.Equal(12, placeholder.TriangleCount); // 6 quads -> 12 triangles
+        Assert.Contains("materials/sboxforge/fallback.vmat", placeholder.Materials);
+        Assert.Contains("mtllib box_materials.mtl", placeholder.ObjText);
+        Assert.Contains("newmtl mat_0", placeholder.MtlText);
 
-        string vmdl = VmdlWriter.Write(model, "test/tri", "models/test/tri.glb", new[] { "materials/test/mat.vmat" }, new[] { "solid 0: 3 vertices, 1 triangles" });
-        Assert.Contains("rootNode = \"Model\"", vmdl);
-        Assert.Contains("meshFile = \"models/test/tri.glb\"", vmdl);
-        Assert.Contains("materials/test/mat.vmat", vmdl);
-        Assert.Contains("vertexCount = 3", vmdl);
-        Assert.Contains("solidCount = 1", vmdl);
+        string vmdl = ObjModelExporter.WriteVmdl(obj, "test/tri", "models/test/tri.obj");
         Assert.Contains("format:modeldoc30", vmdl);
+        Assert.Contains("_class = \"RootNode\"", vmdl);
+        Assert.Contains("_class = \"DefaultMaterialGroup\"", vmdl);
+        Assert.Contains("{ from = \"mat_0\" to = \"materials/test/mat.vmat\" }", vmdl);
+        Assert.Contains("_class = \"RenderMeshFile\" name = \"tri\" filename = \"models/test/tri.obj\"", vmdl);
+        Assert.Contains("_class = \"PhysicsHullFromRender\"", vmdl);
+        Assert.Contains("_class = \"PhysicsBodyMarkup\"", vmdl);
+        Assert.DoesNotContain(".glb", vmdl);
     }
 
     [Fact]
@@ -600,8 +558,10 @@ public class ImportExportTests
         unlit.KeyValues["$basetexture"] = "signs/neon";
         var unlitResult = VmatTranspiler.Transpile(unlit, "signs/neon", (_, _) => "materials/signs/neon_color.png");
         Assert.True(unlitResult.IsUnlit);
+        Assert.Contains("shader \"shaders/standard.shader_c\"", unlitResult.Text);
         Assert.Contains("F_UNLIT 1", unlitResult.Text);
-        Assert.Contains("// Generated by SboxForge from materials/signs/neon.vmt (UnlitGeneric)", unlitResult.Text);
+        Assert.Contains("// Generated by SboxForge from signs/neon (UnlitGeneric)", unlitResult.Text);
+        Assert.DoesNotContain("shaders/complex.shader", unlitResult.Text);
 
         var alphaTest = new VmtMaterial { ShaderName = "LightmappedGeneric" };
         alphaTest.KeyValues["$alphatest"] = "1";
@@ -611,6 +571,9 @@ public class ImportExportTests
         Assert.False(atResult.Translucent);
         Assert.True(atResult.TwoSided);
         Assert.Contains("F_ALPHA_TEST 1", atResult.Text);
+        Assert.Contains("F_RENDER_BACKFACES 1", atResult.Text);
+        Assert.DoesNotContain("F_UNLIT", atResult.Text);
+        Assert.DoesNotContain("F_TRANSLUCENT", atResult.Text);
 
         var skyResult = VmatTranspiler.Transpile(new VmtMaterial { ShaderName = "Sky" }, "skybox/sky_day", (_, semantic) => semantic == "sky" ? "materials/skybox/sky_day.png" : null);
         Assert.True(skyResult.IsSky);
@@ -625,6 +588,8 @@ public class ImportExportTests
         var wvtResult = VmatTranspiler.Transpile(wvt, "terrain/blend", (_, _) => null, new VmatTranspileOptions { BlendColorPath = "materials/terrain/blend_color.png" });
         Assert.Contains("TextureColor \"materials/terrain/blend_color.png\"", wvtResult.Text);
         Assert.Contains("shader \"shaders/complex.shader\"", wvtResult.Text);
+        Assert.DoesNotContain("F_UNLIT", wvtResult.Text);
+        Assert.DoesNotContain("g_flRoughnessScale \"", wvtResult.Text);
     }
 
     [Fact]
@@ -740,6 +705,87 @@ public class ImportExportTests
         bool ok = ResourceCompilerBridge.Run(Path.Combine(Path.GetTempPath(), "definitely_missing_resourcecompiler.exe"), "C:/addon", "C:/addon/maps/foo.vmap", out string log);
         Assert.False(ok);
         Assert.Contains("resourcecompiler", log, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Export_DoesNotChangeDocument_AndSecondExportWritesSamePropsAndModels()
+    {
+        string outDir = TestEnv.NewTempDir("export_twice");
+        try
+        {
+            var doc = new MapDocument { Name = "Repeat Map", MapName = "repeat_map" };
+            var wall = MeshPrimitives.Box(64, 64, 64, "materials/missing/wall.vmat");
+            doc.AddObject(new MapObject { Name = "box", Kind = MapObjectKind.Brush, Mesh = wall, SourceMaterial = "missing/wall" });
+            var propEntity = new MapEntity { ClassName = "prop_dynamic", Layer = "Point Entities" };
+            propEntity.Set("model", "models/props_c17/oildrum001.mdl");
+            propEntity.Set("origin", "32 64 8");
+            doc.AddEntity(propEntity);
+            var staticProp = new MapObject { Name = "static", Kind = MapObjectKind.StaticProp, SourceMaterial = "models/props_c17/oildrum002.mdl", Layer = "Static Props" };
+            staticProp.Tags["model"] = "models/props_c17/oildrum002.mdl";
+            doc.AddObject(staticProp);
+            using var vfs = new VirtualFileSystem();
+            var exporter = new SboxExporter();
+
+            var first = exporter.Export(doc, vfs, new ExportOptions { OutputDirectory = outDir, AddonIdent = "repeat_one" });
+            var second = exporter.Export(doc, vfs, new ExportOptions { OutputDirectory = outDir, AddonIdent = "repeat_two" });
+            Assert.True(first.Succeeded, string.Join("; ", first.Errors));
+            Assert.True(second.Succeeded, string.Join("; ", second.Errors));
+
+            // The document still holds the Source references: keys, asset paths and mesh materials are unchanged.
+            Assert.Equal("models/props_c17/oildrum001.mdl", propEntity.Get("model"));
+            Assert.Single(propEntity.KeyValues, kv => kv.Key.Equals("model", StringComparison.OrdinalIgnoreCase));
+            Assert.Equal("", staticProp.AssetPath);
+            Assert.Equal(new[] { "materials/missing/wall.vmat" }, wall.Materials);
+
+            foreach (var export in new[] { first, second })
+            {
+                string vmap = Encoding.UTF8.GetString(File.ReadAllBytes(export.VmapPath));
+                Assert.Contains("prop_dynamic", vmap);
+                Assert.Contains("models/sboxforge/missing_model.vmdl", vmap);
+                Assert.DoesNotContain("materials/missing/wall.vmat", vmap);
+                Assert.Contains("materials/sboxforge/generated/", vmap);
+                Assert.Contains("Assets/models/sboxforge/missing_model.vmdl", export.Files);
+                Assert.Contains("models/props_c17/oildrum001.mdl", export.MissingModels);
+                Assert.Contains("models/props_c17/oildrum002.mdl", export.MissingModels);
+                string root = export.AddonRoot;
+                Assert.True(File.Exists(Path.Combine(root, "Assets", "models", "sboxforge", "missing_model.vmdl")));
+                Assert.True(File.Exists(Path.Combine(root, "Assets", "models", "sboxforge", "missing_model.obj")));
+            }
+        }
+        finally { TestEnv.TryDelete(outDir); }
+    }
+
+    [Fact]
+    public void Export_ReportsUnmappedEntitiesAndInvisibleBrushEntities()
+    {
+        string outDir = TestEnv.NewTempDir("export_report_drops");
+        try
+        {
+            var doc = new MapDocument { Name = "Drops", MapName = "drops" };
+            doc.AddEntity(new MapEntity { ClassName = "worldspawn", Layer = "Point Entities" });
+            doc.AddEntity(new MapEntity { ClassName = "env_sprite", Layer = "Point Entities" });
+            doc.AddEntity(new MapEntity { ClassName = "env_sprite", Layer = "Point Entities" });
+            doc.AddEntity(new MapEntity { ClassName = "ambient_generic", Layer = "Point Entities" });
+            var button = new MapEntity { ClassName = "func_button", Layer = "Brush Entities" };
+            button.Tags["brush_geometry"] = "invisible"; // all-nodraw helper solid, as the importer marks it
+            doc.AddEntity(button);
+            using var vfs = new VirtualFileSystem();
+
+            var export = new SboxExporter().Export(doc, vfs, new ExportOptions { OutputDirectory = outDir, AddonIdent = "drops" });
+            Assert.True(export.Succeeded, string.Join("; ", export.Errors));
+            Assert.Contains(export.Warnings, w => w.Contains("have no s&box equivalent") && w.Contains("env_sprite (2)") && w.Contains("ambient_generic (1)"));
+            Assert.Contains(export.Warnings, w => w.Contains("no visible geometry") && w.Contains("func_button (1)"));
+            string vmap = Encoding.UTF8.GetString(File.ReadAllBytes(export.VmapPath));
+            Assert.DoesNotContain("env_sprite", vmap);
+            Assert.DoesNotContain("ambient_generic", vmap);
+            Assert.DoesNotContain("func_button", vmap);
+            // The export report lists the same warnings, so nothing is dropped without a trace.
+            using var rep = JsonDocument.Parse(File.ReadAllText(export.ReportPath));
+            var warnings = rep.RootElement.GetProperty("warnings").EnumerateArray().Select(e => e.GetString() ?? "").ToList();
+            Assert.Contains(warnings, w => w.Contains("env_sprite (2)"));
+            Assert.Contains(warnings, w => w.Contains("func_button (1)"));
+        }
+        finally { TestEnv.TryDelete(outDir); }
     }
 
     private static RgbaImage ConvertPng(byte[] png)
