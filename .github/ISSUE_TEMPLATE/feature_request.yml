@@ -1,0 +1,45 @@
+name: Feature request
+description: Suggest an idea or improvement for SboxForge.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for your idea. Please describe the problem first, then the solution you would like.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+      description: What are you trying to do, and what stops you today?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you tried
+      description: Other tools, workarounds, or other ways to solve it.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Source 1 BSP import
+        - Viewport and editing tools
+        - Addon export
+        - User interface and themes
+        - Command line
+        - Installer
+        - Documentation
+        - Other
+  - type: textarea
+    id: extra
+    attributes:
+      label: Extra context
+      description: Screenshots, example maps, or links that help explain the idea.

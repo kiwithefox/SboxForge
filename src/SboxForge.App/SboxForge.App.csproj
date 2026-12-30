@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>SboxForge.App</RootNamespace>
+    <AssemblyName>SboxForge.App</AssemblyName>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <ApplicationIcon>..\..\assets\sboxforge.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\SboxForge.Core\SboxForge.Core.csproj" />
+    <ProjectReference Include="..\SboxForge.Source1\SboxForge.Source1.csproj" />
+    <ProjectReference Include="..\SboxForge.SboxExport\SboxForge.SboxExport.csproj" />
+    <ProjectReference Include="..\SboxForge.Renderer\SboxForge.Renderer.csproj" />
+    <PackageReference Include="Silk.NET.SDL" Version="2.23.0" />
+    <PackageReference Include="Silk.NET.OpenGL" Version="2.23.0" />
+    <PackageReference Include="Hexa.NET.ImGui" Version="2.2.9" />
+    <PackageReference Include="Hexa.NET.ImGui.Backends" Version="1.0.18" />
+    <PackageReference Include="Hexa.NET.ImGui.Backends.SDL2" Version="1.0.18" />
+    <PackageReference Include="Hexa.NET.ImGuizmo" Version="2.2.9" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="..\..\Config\entity_mappings.json" Link="Config\entity_mappings.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

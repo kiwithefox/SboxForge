@@ -1,0 +1,13 @@
+# Normalise line endings in the repository; check out with the platform default.
+* text=auto
+
+# Test fixtures are read byte for byte (the LZMA fixture decodes to LF-only text), so never convert them.
+tests/SboxForge.Tests/Fixtures/** -text
+
+# Binary files
+*.ico binary
+*.png binary
+*.bmp binary
+*.exe binary
+*.dll binary
+*.pdb binary

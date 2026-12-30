@@ -1,0 +1,49 @@
+{
+"classname" "worldspawn"
+"skyname" "sky_test"
+"message" "SboxForge synthetic test room"
+"maxpropscreenwidth" "-1"
+}
+{
+"classname" "light_environment"
+"origin" "0 0 240"
+"angles" "0 0 0"
+"pitch" "-45"
+"_light" "255 244 224 300"
+"_ambient" "60 70 90 20"
+}
+{
+"classname" "info_player_start"
+"origin" "0 0 16"
+"angles" "0 90 0"
+"targetname" "spawn_a"
+}
+{
+"classname" "trigger_multiple"
+"model" "*1"
+"origin" "96 0 0"
+"targetname" "trig_test"
+"spawnflags" "1"
+"wait" "1"
+"OnTrigger" "relay1,Trigger,,0.25,-1"
+}
+{
+"classname" "logic_relay"
+"origin" "128 64 32"
+"targetname" "relay1"
+"spawnflags" "0"
+}
+{
+"classname" "info_node"
+"origin" "0 0 8"
+}
+{
+"classname" "custom_mod_entity"
+"origin" "10 20 30"
+"targetname" "mod_thing"
+}
+{
+"classname" "sky_camera"
+"origin" "0 0 128"
+"scale" "16"
+}

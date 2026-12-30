@@ -1,0 +1,42 @@
+# Build output
+[Bb]in/
+[Oo]bj/
+[Oo]ut/
+artifacts/
+
+# Installer output (built by installer/build-installer.ps1; attached to GitHub Releases)
+/dist/
+
+# IDE files
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.DotSettings.user
+
+# Test and coverage output
+TestResults/
+coverage*.xml
+coverage*.json
+*.coverage
+*.coveragexml
+
+# NuGet
+*.nupkg
+*.snupkg
+packages/
+
+# OS files
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Freebuff Desktop workspace data (chat attachments, project id)
+.freebuff/
+.cloud-attachments/
+
+# Separate local project that shares this workspace folder (DXRP addon, not part of SboxForge)
+/perp-movement/

@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>SboxForge.Core</RootNamespace>
+    <AssemblyName>SboxForge.Core</AssemblyName>
+  </PropertyGroup>
+</Project>

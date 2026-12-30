@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    name: Build, test and smoke check
+    runs-on: windows-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+
+      - name: Restore packages
+        run: dotnet restore SboxForge.sln
+
+      - name: Build
+        run: dotnet build SboxForge.sln -c Release --no-restore
+
+      - name: Run tests
+        run: dotnet test tests/SboxForge.Tests -c Release --no-build
+
+      - name: Run headless smoke check
+        run: .\src\SboxForge.App\bin\Release\net9.0\SboxForge.App.exe --smoke

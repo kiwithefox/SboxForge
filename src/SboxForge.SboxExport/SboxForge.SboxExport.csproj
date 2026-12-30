@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>SboxForge.SboxExport</RootNamespace>
+    <AssemblyName>SboxForge.SboxExport</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\SboxForge.Core\SboxForge.Core.csproj" />
+    <ProjectReference Include="..\SboxForge.Source1\SboxForge.Source1.csproj" />
+  </ItemGroup>
+</Project>
