@@ -8,8 +8,9 @@ namespace SboxForge.SboxExport.Dmx;
 
 /// <summary>
 /// Writes s&amp;box .vmap files: binary DMX 9 with a CMapRootElement / CMapWorld tree, one CMapMesh per solid and
-/// CMapEntity elements with EditGameClassProps keys. Meshes use closed CDmePolygonMesh half-edge topology: open
-/// surfaces get hidden reversed copies so the editor's strict topology checks accept every mesh.
+/// CMapEntity elements with EditGameClassProps keys. Meshes use the CDmePolygonMesh half-edge layout that Hammer
+/// itself writes: opposite half-edges sit at consecutive indices, and open surfaces use boundary half-edges that
+/// have no owning face (-1) instead of hidden faces.
 /// </summary>
 public static class VmapWriter
 {
@@ -61,15 +62,18 @@ public static class VmapWriter
     {
         public Corner[] Corners = Array.Empty<Corner>();
         public string Material = HalfEdgeMesh.DefaultMaterial;
-        public bool Hidden;
     }
 
     private readonly struct MeshArrays
     {
-        public readonly int[] Origin, Dest, Next, Twin, FaceFirst;
-        public MeshArrays(int[] origin, int[] dest, int[] next, int[] twin, int[] faceFirst)
+        // Half-edges in Hammer's vmap layout: opposite half-edges sit at consecutive indices (2e, 2e + 1).
+        // Boundary half-edges (the back side of an open edge) have Face = -1.
+        public readonly int[] Origin, Dest, Next, Twin, Face;
+        public readonly int[] FaceFirst;   // new half-edge index of the first corner of each face
+        public readonly int[] CornerHe;    // corner in face order -> new half-edge index
+        public MeshArrays(int[] origin, int[] dest, int[] next, int[] twin, int[] face, int[] faceFirst, int[] cornerHe)
         {
-            Origin = origin; Dest = dest; Next = next; Twin = twin; FaceFirst = faceFirst;
+            Origin = origin; Dest = dest; Next = next; Twin = twin; Face = face; FaceFirst = faceFirst; CornerHe = cornerHe;
         }
     }
 
@@ -523,16 +527,66 @@ public static class VmapWriter
 
         // ------------------------------------------------------------------ meshes
 
+        // Vertices closer than this (world units) are treated as one corner. Reconstructed Source brushes can have
+        // slivers where the same corner appears several times within a fraction of a unit; Hammer's mesh loader
+        // crashes on such polygons, so they are merged and the collapsed faces are removed.
+        private const float WeldEpsilon = 0.1f;
+        private const float MinFaceArea = 0.001f;
+
         private DmxElement? BuildMesh(MapObject obj, bool physicsNone)
         {
             var mesh = obj.Mesh;
             var transform = obj.Transform;
             Quaternion rot = transform.Rotation;
-            var worldPos = new Dictionary<int, Vector3>();
-            var remap = new int[mesh.Vertices.Count];
-            Array.Fill(remap, -1);
             var positions = new List<Vector3>();
             var faces = new List<BuildFace>(mesh.Faces.Count);
+
+            // Weld mesh vertices by world position (spatial hash with cells of WeldEpsilon).
+            float eps2 = WeldEpsilon * WeldEpsilon;
+            var weld = new int[mesh.Vertices.Count];
+            Array.Fill(weld, -1);
+            var cells = new Dictionary<(int X, int Y, int Z), List<int>>();
+            var sourcePos = new Vector3[mesh.Vertices.Count];
+            for (int v = 0; v < mesh.Vertices.Count; v++)
+            {
+                var p = transform.Apply(mesh.Vertices[v].Position);
+                sourcePos[v] = new Vector3((float)p.X, (float)p.Y, (float)p.Z);
+            }
+
+            int Weld(int v)
+            {
+                if (v < 0 || v >= mesh.Vertices.Count) return -1;
+                if (weld[v] >= 0) return weld[v];
+                Vector3 p = sourcePos[v];
+                if (!IsFinite(p)) return -1;
+                int cx = (int)System.MathF.Floor(p.X / WeldEpsilon), cy = (int)System.MathF.Floor(p.Y / WeldEpsilon), cz = (int)System.MathF.Floor(p.Z / WeldEpsilon);
+                int best = -1;
+                float bestD = eps2;
+                for (int dx = -1; dx <= 1; dx++)
+                for (int dy = -1; dy <= 1; dy++)
+                for (int dz = -1; dz <= 1; dz++)
+                {
+                    if (!cells.TryGetValue((cx + dx, cy + dy, cz + dz), out var list)) continue;
+                    foreach (int w in list)
+                    {
+                        float d = Vector3.DistanceSquared(positions[w], p);
+                        if (d <= bestD) { bestD = d; best = w; }
+                    }
+                }
+                if (best < 0)
+                {
+                    best = positions.Count;
+                    positions.Add(p);
+                    if (!cells.TryGetValue((cx, cy, cz), out var own)) { own = new List<int>(4); cells[(cx, cy, cz)] = own; }
+                    own.Add(best);
+                }
+                weld[v] = best;
+                return best;
+            }
+
+            // Faces that cover the same corners as an earlier face (overlapping duplicates of a reconstructed brush
+            // with repeated planes) are dropped; they have no half-edge twins and break Hammer's mesh loader.
+            var seenFaces = new HashSet<string>();
 
             for (int f = 0; f < mesh.Faces.Count; f++)
             {
@@ -540,38 +594,59 @@ public static class VmapWriter
                 var hes = mesh.GetFaceHalfEdges(f);
                 int n = hes.Count;
                 if (n < 3) continue;
-                var corners = new Corner[n];
+
+                // Collect the welded corners. Repeated corners (a pinched polygon) collapse into one and the
+                // duplicates are removed.
+                var vs = new List<int>(n);
+                var us = new List<Vector2>(n);
+                var ns = new List<Vector3>(n);
                 bool valid = true;
                 for (int i = 0; i < n; i++)
                 {
                     var he = mesh.HalfEdges[hes[i]];
-                    int v = he.Origin;
-                    if (v < 0 || v >= mesh.Vertices.Count) { valid = false; break; }
-                    // Repeated vertices make pinched polygons that cannot form a valid half-edge graph.
-                    for (int k = 0; k < i; k++) if (corners[k].Vertex == v) { valid = false; break; }
-                    if (!valid) break;
-                    if (remap[v] < 0)
-                    {
-                        if (!worldPos.TryGetValue(v, out var wp))
-                        {
-                            var p = transform.Apply(mesh.Vertices[v].Position);
-                            wp = new Vector3((float)p.X, (float)p.Y, (float)p.Z);
-                            worldPos[v] = wp;
-                        }
-                        remap[v] = positions.Count;
-                        positions.Add(wp);
-                    }
+                    int w = Weld(he.Origin);
+                    if (w < 0) { valid = false; break; }
+                    if (vs.Count > 0 && vs[^1] == w) continue;
                     Vector3 nrm = Vector3.Transform(he.Normal, rot);
                     if (!IsFinite(nrm) || nrm.LengthSquared() < 1e-12f) nrm = Vector3.Zero;
-                    Vector2 uv = IsFinite(he.Uv) ? he.Uv : Vector2.Zero;
-                    corners[i] = new Corner { Vertex = remap[v], Uv = uv, Normal = nrm };
+                    vs.Add(w);
+                    us.Add(IsFinite(he.Uv) ? he.Uv : Vector2.Zero);
+                    ns.Add(nrm);
                 }
                 if (!valid) continue;
+                while (vs.Count > 1 && vs[0] == vs[^1]) { vs.RemoveAt(vs.Count - 1); us.RemoveAt(us.Count - 1); ns.RemoveAt(ns.Count - 1); }
 
+                // Remove corners that continue a straight edge (no turn, no area).
+                bool changed = true;
+                while (changed && vs.Count > 3)
+                {
+                    changed = false;
+                    for (int i = 0; i < vs.Count && vs.Count > 3; i++)
+                    {
+                        Vector3 a = positions[vs[(i + vs.Count - 1) % vs.Count]], b = positions[vs[i]], c = positions[vs[(i + 1) % vs.Count]];
+                        Vector3 ab = b - a, bc = c - b;
+                        float crossLen = Vector3.Cross(ab, bc).Length();
+                        float scale = System.MathF.Max(ab.Length() * bc.Length(), 1e-12f);
+                        if (crossLen <= 1e-4f * scale && Vector3.Dot(ab, bc) > 0f)
+                        {
+                            vs.RemoveAt(i); us.RemoveAt(i); ns.RemoveAt(i);
+                            changed = true;
+                            i--;
+                        }
+                    }
+                }
+                if (vs.Count < 3) continue;
+                var key = new int[vs.Count];
+                vs.CopyTo(key);
+                Array.Sort(key);
+                if (!seenFaces.Add(string.Join(",", key))) continue;
+
+                var corners = new Corner[vs.Count];
+                for (int i = 0; i < corners.Length; i++) corners[i] = new Corner { Vertex = vs[i], Uv = us[i], Normal = ns[i] };
                 Vector3 fn = PolygonNormal(corners, positions);
-                if (!IsFinite(fn) || fn.LengthSquared() < 1e-16f) continue; // zero-area face
+                if (!IsFinite(fn) || fn.Length() < 2f * MinFaceArea) continue; // zero-area face
                 fn = Vector3.Normalize(fn);
-                for (int i = 0; i < n; i++)
+                for (int i = 0; i < corners.Length; i++)
                 {
                     Vector3 cn = corners[i].Normal;
                     corners[i].Normal = cn.LengthSquared() < 1e-12f ? fn : Vector3.Normalize(cn);
@@ -579,28 +654,26 @@ public static class VmapWriter
                 string mat = HalfEdgeMesh.DefaultMaterial;
                 if (face.Material >= 0 && face.Material < mesh.Materials.Count && !string.IsNullOrWhiteSpace(mesh.Materials[face.Material]))
                     mat = ResolveMaterial(mesh.Materials[face.Material]);
-                faces.Add(new BuildFace { Corners = corners, Material = mat, Hidden = false });
+                faces.Add(new BuildFace { Corners = corners, Material = mat });
             }
             if (faces.Count == 0) return null;
 
-            if (!TryBuildArrays(faces, out var arrays))
+            // Keep only vertices that a surviving face uses.
+            var compact = new int[positions.Count];
+            Array.Fill(compact, -1);
+            var used = new List<Vector3>(positions.Count);
+            foreach (var face in faces)
             {
-                // Open surface: add a hidden reversed copy of every face so every half-edge has an opposite.
-                int original = faces.Count;
-                for (int fi = 0; fi < original; fi++)
+                for (int i = 0; i < face.Corners.Length; i++)
                 {
-                    var src = faces[fi].Corners;
-                    int n = src.Length;
-                    var rev = new Corner[n];
-                    for (int i = 0; i < n; i++)
-                    {
-                        var c = src[n - 1 - i];
-                        rev[i] = new Corner { Vertex = c.Vertex, Uv = c.Uv, Normal = -c.Normal };
-                    }
-                    faces.Add(new BuildFace { Corners = rev, Material = faces[fi].Material, Hidden = true });
+                    int w = face.Corners[i].Vertex;
+                    if (compact[w] < 0) { compact[w] = used.Count; used.Add(positions[w]); }
+                    face.Corners[i].Vertex = compact[w];
                 }
-                if (!TryBuildArrays(faces, out arrays)) return null;
             }
+            positions = used;
+
+            if (!TryBuildArrays(faces, out var arrays)) return null;
 
             var meshData = BuildMeshData(faces, arrays, positions);
             var node = new DmxElement("CMapMesh", "");
@@ -644,31 +717,26 @@ public static class VmapWriter
         {
             arrays = default;
             int faceCount = faces.Count;
-            int heCount = 0;
-            foreach (var f in faces) heCount += f.Corners.Length;
-            if (heCount == 0) return false;
+            int cornerCount = 0;
+            foreach (var f in faces) cornerCount += f.Corners.Length;
+            if (cornerCount == 0) return false;
 
-            var origin = new int[heCount];
-            var dest = new int[heCount];
-            var next = new int[heCount];
-            var twin = new int[heCount];
-            var faceFirst = new int[faceCount];
-            var pairs = new Dictionary<long, (List<int> Fwd, List<int> Rev)>(heCount / 2 + 1);
+            // Original half-edges: one per face corner, in face order.
+            var cornerNext = new int[cornerCount];
+            var twin = new int[cornerCount];
+            Array.Fill(twin, -1);
+            var pairs = new Dictionary<long, (List<int> Fwd, List<int> Rev)>(cornerCount / 2 + 1);
             int cursor = 0;
             for (int fi = 0; fi < faceCount; fi++)
             {
                 var corners = faces[fi].Corners;
                 int n = corners.Length;
-                faceFirst[fi] = cursor;
                 for (int k = 0; k < n; k++)
                 {
                     int idx = cursor + k;
                     int a = corners[k].Vertex, b = corners[(k + 1) % n].Vertex;
-                    origin[idx] = a;
-                    dest[idx] = b;
-                    next[idx] = k + 1 == n ? faceFirst[fi] : idx + 1;
-                    twin[idx] = -1;
                     if (a == b) return false;
+                    cornerNext[idx] = k + 1 == n ? cursor : idx + 1;
                     long key = a < b ? ((long)a << 32) | (uint)b : ((long)b << 32) | (uint)a;
                     if (!pairs.TryGetValue(key, out var lists))
                     {
@@ -679,18 +747,121 @@ public static class VmapWriter
                 }
                 cursor += n;
             }
+
+            // Pair opposite corners of every shared edge. A well-formed oriented surface has one corner in each
+            // direction per edge; any extra corner (non-manifold or two faces on the same side) stays a boundary.
             foreach (var kv in pairs)
             {
                 var (fwd, rev) = kv.Value;
-                if (fwd.Count != rev.Count) return false;
-                for (int i = 0; i < fwd.Count; i++)
+                int common = System.Math.Min(fwd.Count, rev.Count);
+                for (int i = 0; i < common; i++)
                 {
                     twin[fwd[i]] = rev[i];
                     twin[rev[i]] = fwd[i];
                 }
             }
-            for (int i = 0; i < heCount; i++) if (twin[i] < 0) return false;
-            arrays = new MeshArrays(origin, dest, next, twin, faceFirst);
+
+            // Emit half-edges so every opposite pair sits at consecutive indices (2e, 2e + 1). A corner without an
+            // opposite corner gets a boundary half-edge with no face (Face = -1), as Hammer writes for open meshes.
+            var cornerHe = new int[cornerCount];
+            var boundaryHe = new int[cornerCount];
+            Array.Fill(cornerHe, -1);
+            Array.Fill(boundaryHe, -1);
+            int pairCount = 0;
+            for (int i = 0; i < cornerCount; i++)
+            {
+                if (cornerHe[i] >= 0) continue;
+                int first = pairCount * 2;
+                cornerHe[i] = first;
+                int t = twin[i];
+                if (t >= 0) cornerHe[t] = first + 1;
+                else boundaryHe[i] = first + 1;
+                pairCount++;
+            }
+
+            int heCount = pairCount * 2;
+            var origin = new int[heCount];
+            var dest = new int[heCount];
+            var next = new int[heCount];
+            var opp = new int[heCount];
+            var face = new int[heCount];
+            Array.Fill(face, -1);
+            for (int e = 0; e < pairCount; e++)
+            {
+                opp[2 * e] = 2 * e + 1;
+                opp[2 * e + 1] = 2 * e;
+            }
+
+            var faceFirst = new int[faceCount];
+            cursor = 0;
+            for (int fi = 0; fi < faceCount; fi++)
+            {
+                var corners = faces[fi].Corners;
+                int n = corners.Length;
+                int start = cursor;
+                faceFirst[fi] = cornerHe[start];
+                for (int k = 0; k < n; k++)
+                {
+                    int idx = start + k;
+                    int he = cornerHe[idx];
+                    origin[he] = corners[k].Vertex;
+                    dest[he] = corners[(k + 1) % n].Vertex;
+                    face[he] = fi;
+                    next[he] = cornerHe[start + (k + 1) % n];
+                }
+                cursor += n;
+            }
+            for (int i = 0; i < cornerCount; i++)
+            {
+                int p = boundaryHe[i];
+                if (p < 0) continue;
+                int he = cornerHe[i];
+                origin[p] = dest[he];
+                dest[p] = origin[he];
+            }
+
+            // Boundary half-edges trace the open rim of the surface: from a boundary corner, step along its face,
+            // and when the next edge is shared, cross it into the neighbouring face and continue. The no-face
+            // half-edges follow each rim loop backwards.
+            var rim = new List<int>();
+            for (int i = 0; i < cornerCount; i++) if (boundaryHe[i] >= 0) rim.Add(i);
+            if (rim.Count > 0)
+            {
+                var successor = new Dictionary<int, int>(rim.Count);
+                bool closed = true;
+                foreach (int h in rim)
+                {
+                    int x = h, found = -1;
+                    for (int guard = 0; guard <= cornerCount; guard++)
+                    {
+                        int y = cornerNext[x];
+                        if (boundaryHe[y] >= 0) { found = y; break; }
+                        int t = twin[y];
+                        if (t < 0) break;
+                        x = t;
+                    }
+                    if (found < 0) { closed = false; break; }
+                    successor[h] = found;
+                }
+                var previous = new Dictionary<int, int>(rim.Count);
+                if (closed)
+                {
+                    foreach (var kv in successor)
+                    {
+                        if (previous.ContainsKey(kv.Value)) { closed = false; break; }
+                        previous[kv.Value] = kv.Key;
+                    }
+                    if (closed && previous.Count != rim.Count) closed = false;
+                }
+                foreach (int h in rim)
+                {
+                    int p = boundaryHe[h];
+                    // A degenerate, non-manifold rim keeps a valid half-edge graph by closing the half-edge on itself.
+                    next[p] = closed ? boundaryHe[previous[h]] : p;
+                }
+            }
+
+            arrays = new MeshArrays(origin, dest, next, opp, face, faceFirst, cornerHe);
             return true;
         }
 
@@ -725,34 +896,39 @@ public static class VmapWriter
             int faceCount = faces.Count;
             int vertexCount = positions.Count;
 
+            // vertexEdgeIndices: one half-edge leaving each vertex; like Hammer, prefer a half-edge that owns a face.
             var vertexEdge = new int[vertexCount];
             Array.Fill(vertexEdge, -1);
+            for (int i = 0; i < heCount; i++)
+            {
+                if (a.Face[i] < 0) continue;
+                int o = a.Origin[i];
+                if (vertexEdge[o] < 0) vertexEdge[o] = i;
+            }
             for (int i = 0; i < heCount; i++)
             {
                 int o = a.Origin[i];
                 if (vertexEdge[o] < 0) vertexEdge[o] = i;
             }
 
-            var edgeFace = new int[heCount];
             var uvs = new Vector2[heCount];
             var normals = new Vector3[heCount];
             var faceMat = new int[faceCount];
-            var faceFlags = new int[faceCount];
             var materials = new List<string>();
             var materialIndex = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
+            int cursor = 0;
             for (int fi = 0; fi < faceCount; fi++)
             {
                 var face = faces[fi];
                 int n = face.Corners.Length;
-                int first = a.FaceFirst[fi];
                 for (int k = 0; k < n; k++)
                 {
-                    int he = first + k;
-                    edgeFace[he] = fi;
+                    int he = a.CornerHe[cursor + k];
                     uvs[he] = face.Corners[k].Uv;
                     normals[he] = face.Corners[k].Normal;
                 }
+                cursor += n;
                 if (!materialIndex.TryGetValue(face.Material, out int mi))
                 {
                     mi = materials.Count;
@@ -760,20 +936,12 @@ public static class VmapWriter
                     materialIndex[face.Material] = mi;
                 }
                 faceMat[fi] = mi;
-                faceFlags[fi] = face.Hidden ? 2 : 0;
             }
 
+            // One edge data row per undirected edge: both half-edges of pair e use row e.
+            int edgeRows = heCount / 2;
             var edgeDataIndex = new int[heCount];
-            Array.Fill(edgeDataIndex, -1);
-            int edgeRows = 0;
-            for (int i = 0; i < heCount; i++)
-            {
-                if (edgeDataIndex[i] >= 0) continue;
-                int j = a.Twin[i];
-                edgeDataIndex[i] = edgeRows;
-                edgeDataIndex[j] = edgeRows;
-                edgeRows++;
-            }
+            for (int i = 0; i < heCount; i++) edgeDataIndex[i] = i >> 1;
 
             var texScale = new Vector2[faceCount];
             var axisU = new Vector4[faceCount];
@@ -791,7 +959,7 @@ public static class VmapWriter
             data.Add("edgeVertexIndices", DmxValue.Ints(a.Dest));
             data.Add("edgeOppositeIndices", DmxValue.Ints(a.Twin));
             data.Add("edgeNextIndices", DmxValue.Ints(a.Next));
-            data.Add("edgeFaceIndices", DmxValue.Ints(edgeFace));
+            data.Add("edgeFaceIndices", DmxValue.Ints(a.Face));
             data.Add("edgeDataIndices", DmxValue.Ints(edgeDataIndex));
             data.Add("edgeVertexDataIndices", DmxValue.Ints(Range(heCount)));
             data.Add("faceEdgeIndices", DmxValue.Ints(a.FaceFirst));
@@ -809,7 +977,7 @@ public static class VmapWriter
                 Stream("textureAxisU", 0, DmxValue.Vector4s(axisU)),
                 Stream("textureAxisV", 0, DmxValue.Vector4s(axisV)),
                 Stream("materialindex", 8, DmxValue.Ints(faceMat)),
-                Stream("flags", 3, DmxValue.Ints(faceFlags)),
+                Stream("flags", 3, DmxValue.Ints(new int[faceCount])),
                 Stream("lightmapScaleBias", 1, DmxValue.Ints(new int[faceCount]))));
             data.Add("subdivisionData", new DmxElement("CDmePolygonMeshSubdivisionData", "")
                 .Add("subdivisionLevels", DmxValue.Ints(new int[heCount]))

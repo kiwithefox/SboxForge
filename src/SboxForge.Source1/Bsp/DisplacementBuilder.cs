@@ -114,6 +114,13 @@ public static class DisplacementBuilder
 
         MeshCorner Corner(int row, int col) => new(positions[row, col], uvs[row, col], colors[row, col]);
 
+        // Wind every triangle from the grid parity alone (never per triangle). A displacement can fold, and
+        // reversing single folded triangles makes them share an edge with a neighbour in the same direction.
+        // That leaves duplicate edges in the mesh and makes Hammer's mesh loader crash. The patch orientation
+        // is chosen once from the first grid cell of the flat corner quad (a = c0, b = toward c3, cc = c2).
+        DVector3 flatN = DVector3.Cross(c[3] - c[0], c[2] - c[0]);
+        bool flipWinding = DVector3.Dot(flatN, nFlat) < 0;
+
         var polygons = new List<MeshPolygon>();
         for (int row = 0; row < size - 1; row++)
         {
@@ -133,12 +140,10 @@ public static class DisplacementBuilder
                     t1 = new List<MeshCorner> { a, b, d };
                     t2 = new List<MeshCorner> { b, cc, d };
                 }
-                // Source corners are clockwise; reverse any triangle that faces against the parent face normal.
-                for (int k = 0; k < 2; k++)
+                if (flipWinding)
                 {
-                    var tri = k == 0 ? t1 : t2;
-                    DVector3 n = DVector3.Cross(tri[1].Position - tri[0].Position, tri[2].Position - tri[0].Position);
-                    if (DVector3.Dot(n, nFlat) < 0) tri.Reverse();
+                    t1.Reverse();
+                    t2.Reverse();
                 }
                 polygons.Add(new MeshPolygon(t1, mappedMaterial, 1));
                 polygons.Add(new MeshPolygon(t2, mappedMaterial, 1));
