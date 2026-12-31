@@ -67,7 +67,7 @@ The script publishes a self-contained win-x64 copy of the editor and compiles `i
 1. Start the editor and choose **File > Import BSP map...** (or start it with `--open <map.bsp>`). Content from installed Source 1 games is mounted automatically. You can add or remove content sources in the **Asset Browser**.
 2. Edit the map. Select objects in the **Outliner** or in a viewport, then use the gizmos, the **Inspector** and the **Tools** panel.
 3. Choose **File > Export addon...**, pick an output folder and an addon ident. Export runs in the background. The project is written to `<output folder>\<ident>\`.
-4. Open `<output folder>\<ident>\<ident>.sbproj` in the s&box editor. The editor compiles the materials and models. Open `Assets/maps/<map>.vmap` in Hammer so s&box compiles the map. Then open `Assets/scenes/<map>.scene`; its `Sandbox.MapInstance` component loads the compiled map (`maps/<map>.vpk`). The `StartupScene` metadata field is for information only: s&box does not open it automatically.
+4. Open `<output folder>\<ident>\<ident>.sbproj` in the s&box editor. The editor compiles the materials and models. Open `Assets/maps/<map>.vmap` in Hammer so s&box compiles the map. Then open `Assets/scenes/<map>.scene`; its `Sandbox.MapInstance` component loads the compiled map (`maps/<map>.vpk`). The `StartupScene` metadata field is for information only: s&box does not open it automatically. When the scene plays, s&box loads the world, the physics and all map entities from the vpk. The console may show `Failed to load maps/<map>/world.scene_c`; this warning is harmless. The entities still spawn, and official s&box maps log the same warning.
 
 ### Exported project layout
 

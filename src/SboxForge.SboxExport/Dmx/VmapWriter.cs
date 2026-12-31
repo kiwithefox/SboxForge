@@ -636,15 +636,20 @@ public static class VmapWriter
                     }
                 }
                 if (vs.Count < 3) continue;
-                var key = new int[vs.Count];
-                vs.CopyTo(key);
-                Array.Sort(key);
-                if (!seenFaces.Add(string.Join(",", key))) continue;
 
                 var corners = new Corner[vs.Count];
                 for (int i = 0; i < corners.Length; i++) corners[i] = new Corner { Vertex = vs[i], Uv = us[i], Normal = ns[i] };
                 Vector3 fn = PolygonNormal(corners, positions);
                 if (!IsFinite(fn) || fn.Length() < 2f * MinFaceArea) continue; // zero-area face
+
+                // Claim the corner set only after the face survives the area test, so a dropped sliver cannot
+                // hide a later valid face with the same corners. Faces are compared as corner sets: two
+                // coincident faces with opposite winding also count as duplicates and one is dropped.
+                var key = new int[vs.Count];
+                vs.CopyTo(key);
+                Array.Sort(key);
+                if (!seenFaces.Add(string.Join(",", key))) continue;
+
                 fn = Vector3.Normalize(fn);
                 for (int i = 0; i < corners.Length; i++)
                 {
