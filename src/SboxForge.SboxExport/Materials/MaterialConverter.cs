@@ -23,6 +23,8 @@ public sealed class MaterialConversionResult
     public bool Fallback { get; set; }
     /// <summary>True when the material uses a procedurally generated stand-in texture because its source art was not found.</summary>
     public bool Generated { get; set; }
+    /// <summary>True when the stand-in exists because Source files (a VMT, a Patch base or a base texture) are missing. Water/refract stand-ins that have no colour texture by design are not counted.</summary>
+    public bool MissingContent { get; set; }
     public string Shader { get; set; } = "";
     public bool Translucent { get; set; }
     public bool AlphaTest { get; set; }
@@ -250,7 +252,7 @@ public sealed class MaterialConverter
         WriteText(vmatRel, text);
         var res = new MaterialConversionResult
         {
-            SourceMaterial = id, VmatPath = vmatRel, Converted = true, Fallback = false, Generated = true, Shader = "generated", Message = message,
+            SourceMaterial = id, VmatPath = vmatRel, Converted = true, Fallback = false, Generated = true, MissingContent = true, Shader = "generated", Message = message,
         };
         res.Warnings.Add(message);
         res.Textures.Add(colorRel);
@@ -281,7 +283,7 @@ public sealed class MaterialConverter
         EnsureFallback();
         var res = new MaterialConversionResult
         {
-            SourceMaterial = id, VmatPath = DefaultAssetResolver.FallbackMaterialPath, Converted = false, Fallback = true, Shader = "fallback", Message = message,
+            SourceMaterial = id, VmatPath = DefaultAssetResolver.FallbackMaterialPath, Converted = false, Fallback = true, MissingContent = true, Shader = "fallback", Message = message,
         };
         res.Warnings.Add(message);
         _cache[id] = res;
@@ -398,7 +400,9 @@ public sealed class MaterialConverter
         else
         {
             // The VMT exists but its base texture is missing everywhere: build a stand-in from the texture name.
-            var standIn = ProceduralTexture.Create(string.IsNullOrWhiteSpace(baseRef) ? id : baseRef!, 256);
+            // For a Patch whose include base is missing, the base material name is the best description of the surface.
+            string standInName = !string.IsNullOrWhiteSpace(baseRef) ? baseRef! : (vmt.MissingInclude && vmt.MissingIncludePath.Length > 0 ? vmt.MissingIncludePath : id);
+            var standIn = ProceduralTexture.Create(standInName, 256);
             colorPath = WritePng($"materials/{id}_color.png", standIn);
             colorBytes = File.ReadAllBytes(Path.Combine(_options.AddonRoot, colorPath));
             result.Textures.Add(colorPath);
@@ -407,8 +411,16 @@ public sealed class MaterialConverter
             // Water/refract materials often have no color texture at all, and "_rt_*" names are runtime render targets:
             // a generated stand-in is expected there, so do not report it as a missing texture.
             bool expectedStandIn = baseRef == null || baseRef.StartsWith("_rt_", StringComparison.OrdinalIgnoreCase);
-            if (!expectedStandIn)
+            if (vmt.MissingInclude && vmt.MissingIncludePath.Length > 0)
+            {
+                result.Warnings.Add($"Base material '{vmt.MissingIncludePath}' was not found; using a generated stand-in texture.");
+                result.MissingContent = true;
+            }
+            else if (!expectedStandIn)
+            {
                 result.Warnings.Add($"Base texture '{baseRef}' was not found; using a generated stand-in texture.");
+                result.MissingContent = true;
+            }
         }
 
         // Normal map + roughness from bumpmap alpha (specular mask).

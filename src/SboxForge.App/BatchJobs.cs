@@ -174,6 +174,9 @@ public static class BatchJobs
                 if (p.Stage != lastStage) { lastStage = p.Stage; Console.WriteLine("[export] " + p.Stage); }
             }));
             Console.WriteLine($"[export] {export.Files.Count} files, {export.ConvertedMaterialCount} converted materials ({export.GeneratedMaterialCount} generated stand-ins), {export.FallbackMaterialCount} fallback, {export.ConvertedModels.Count} models");
+            int missingContentMaterials = export.Materials.Count(m => m.MissingContent);
+            if (missingContentMaterials > 0 || export.MissingModels.Count > 0)
+                Console.WriteLine($"[export] missing content: {missingContentMaterials} material(s) and {export.MissingModels.Count} model(s) use stand-ins or placeholders because their Source files are not installed. To get the original look, install the game that owns them (for example Counter-Strike: Source or Half-Life 2) or pass its folder with --vpk <gameDir>, then export again. See sboxforge_export_report.json.");
             Console.WriteLine($"[export] addon: {export.AddonRoot}");
             if (!string.IsNullOrEmpty(export.VmapPath)) Console.WriteLine($"[export] vmap: {export.VmapPath}");
             if (!string.IsNullOrEmpty(export.ScenePath)) Console.WriteLine($"[export] scene: {export.ScenePath}");

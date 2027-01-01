@@ -320,9 +320,12 @@ public class ImportExportTests
                 var root = sceneDoc.RootElement;
                 Assert.Equal(3, root.GetProperty("ResourceVersion").GetInt32());
                 Assert.Equal(3, root.GetProperty("__version").GetInt32());
-                var gameObjects = root.GetProperty("GameObjects");
-                var mapGo = Assert.Single(gameObjects.EnumerateArray());
-                Assert.Equal("Map", mapGo.GetProperty("Name").GetString());
+                var gameObjects = root.GetProperty("GameObjects").EnumerateArray().ToList();
+                Assert.Equal(3, gameObjects.Count); // map, main camera, player controller rig
+                var mapGo = Assert.Single(gameObjects, o => o.GetProperty("Name").GetString() == "Map");
+                Assert.Contains(gameObjects, o => o.GetProperty("Name").GetString() == "Main Camera");
+                var playerGo = Assert.Single(gameObjects, o => o.GetProperty("Name").GetString() == "Player Controller");
+                Assert.Contains(playerGo.GetProperty("Components").EnumerateArray(), c => c.GetProperty("__type").GetString() == "Sandbox.PlayerController");
                 Assert.Equal(2, mapGo.GetProperty("__version").GetInt32());
                 Assert.Empty(mapGo.GetProperty("Children").EnumerateArray());
                 var comp = Assert.Single(mapGo.GetProperty("Components").EnumerateArray());

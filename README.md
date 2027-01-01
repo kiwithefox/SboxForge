@@ -68,6 +68,9 @@ The script publishes a self-contained win-x64 copy of the editor and compiles `i
 2. Edit the map. Select objects in the **Outliner** or in a viewport, then use the gizmos, the **Inspector** and the **Tools** panel.
 3. Choose **File > Export addon...**, pick an output folder and an addon ident. Export runs in the background. The project is written to `<output folder>\<ident>\`.
 4. Open `<output folder>\<ident>\<ident>.sbproj` in the s&box editor. The editor compiles the materials and models. Open `Assets/maps/<map>.vmap` in Hammer so s&box compiles the map. Then open `Assets/scenes/<map>.scene`; its `Sandbox.MapInstance` component loads the compiled map (`maps/<map>.vpk`). The `StartupScene` metadata field is for information only: s&box does not open it automatically. When the scene plays, s&box loads the world, the physics and all map entities from the vpk. The console may show `Failed to load maps/<map>/world.scene_c`; this warning is harmless. The entities still spawn, and official s&box maps log the same warning.
+5. Press **Play**. The scene contains a first-person `PlayerController` (WASD, mouse look, jump, use; `V` or the view button switches to third person) at the map's first `info_player_*` spawn, and a `Main Camera`. No extra setup is needed.
+
+A warning such as `Base material '...' was not found`, `Base texture '...' was not found` or `VMT not found in VFS` in the export report means that the material's Source files were not in the mounted content; the exporter writes a generated stand-in texture for it. Most such files belong to Counter-Strike: Source or Half-Life 2. If those games are installed, SboxForge mounts them automatically; otherwise install the game or add its `gameDir` with `--vpk <gameDir>` (or in the Asset Browser), then export again. The report lists these materials under `stand_in_materials` and missing prop models under `missing_models`. Water and refract materials have no colour texture of their own and always use a stand-in.
 
 ### Exported project layout
 
@@ -76,7 +79,7 @@ The script publishes a self-contained win-x64 copy of the editor and compiles `i
   <ident>.sbproj           valid ProjectConfig (Type addon, Resources null; StartupScene + PrimaryAsset metadata for tools)
   Assets/
     maps/<map>.vmap        binary DMX 9, format vmap 29
-    scenes/<map>.scene     ResourceVersion 3 scene: one Map GameObject with Sandbox.MapInstance
+    scenes/<map>.scene     ResourceVersion 3 scene: Map (Sandbox.MapInstance), Main Camera, Player Controller rig
     materials/...          .vmat files + PNG textures (complex, standard unlit, sky shaders)
     models/...             .obj + _materials.mtl + .vmdl (modeldoc30) per prop model
   Config/entity_mappings.json
@@ -85,6 +88,7 @@ The script publishes a self-contained win-x64 copy of the editor and compiles `i
 
 - **`.vmap`** uses the real editor format: `CMapRootElement` > `CMapWorld` with `CMapMesh` nodes (`CDmePolygonMesh` half-edge topology, per-face `texcoord`/`normal` streams, materials as face data) and `CMapEntity` nodes. Meshes use the same half-edge layout Hammer writes: opposite half-edges sit at consecutive indices, and open surfaces (displacements, single faces) use boundary half-edges with no owning face (`-1`) instead of hidden faces. Vertices are baked to world space. Each mesh is cleaned before export: vertices closer than 0.1 units are welded, collapsed corners, zero-area faces and duplicate faces are removed. Terrain displacements wind all triangles from the grid order (one orientation per patch, not per triangle), so folded triangles keep a valid half-edge graph without duplicate edges.
 - **Entities** map to runtime classes the s&box map loader knows: `light`/`light_dynamic` -> `light_omni`, `light_spot` -> `light_spot`, `light_environment` -> `light_environment`, `info_player_*` -> `info_player_start`, `env_fog_controller` -> `env_gradient_fog`, `env_cubemap` -> `env_cubemap` (up to 24), brush entities -> `func_brush` with child meshes, static props and `prop_*` entities -> `prop_dynamic` with the converted `.vmdl`. A converted sky adds one `env_sky` entity.
+- **`.scene`** holds three top-level objects: `Map` with `Sandbox.MapInstance`, `Main Camera` (main camera, 90 degree horizontal field of view), and `Player Controller` with a `Rigidbody`, the walk/swim/ladder move modes, `PlayerController` (first person, camera controls on), `Dresser`, a `Body` child (`SkinnedModelRenderer` with the s&box citizen model) and a `Colliders` child (capsule + box). The rig stands 4 units above the first `info_player_start` (then `info_player_any`, then any other `info_player_*`) and faces its yaw angle. Maps without a player spawn get the rig at the map origin.
 - **`.vmat`** files only set variables and features that the s&box shaders declare: `shaders/complex.shader` for lit materials, `shaders/standard.shader_c` with `F_UNLIT` for unlit and tool materials, and `shaders/sky.shader` for skies. Missing skybox faces produce a generated 2:1 PNG sky so the sky material always compiles.
 - **Models** are exported as Wavefront OBJ (Source Z-up, counter-clockwise faces) with an MTL and a modeldoc30 `.vmdl` that remaps each `mat_N` slot to its VMAT and adds a render-mesh hull. Missing or empty models use a placeholder box.
 
@@ -133,7 +137,7 @@ SboxForge.App --import <path...> [--out <addonDir>] [options]
 | `--no-displacements` | Skip displacements |
 | `--no-brush-entities` | Skip brush entities |
 | `--no-lights` | Skip lights and environment entities |
-| `--no-steam` | Do not scan installed Steam content (CLI import only) |
+| `--no-steam` | Do not scan installed Steam content (CLI import only). Only useful for tests: without Steam content, more materials and models need stand-ins. |
 | `--summary <file>` | Batch import: write the JSON summary to this file |
 | `--recursive` | Batch import: search folders for `.bsp` files recursively |
 

@@ -12,6 +12,10 @@ public sealed class VmtMaterial
     public string ShaderName { get; set; } = "";
     public Dictionary<string, string> KeyValues { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public List<string> InheritanceChain { get; set; } = new();
+    /// <summary>True when this material is a Patch VMT whose include base material is not in the VFS. The keys the patch itself defines are still kept.</summary>
+    public bool MissingInclude { get; set; }
+    /// <summary>Normalized id of the missing Patch include base material (empty otherwise).</summary>
+    public string MissingIncludePath { get; set; } = "";
     public bool IsTool => ShaderName.Equals("Patch", StringComparison.OrdinalIgnoreCase) || SourcePath.StartsWith("tools/", StringComparison.OrdinalIgnoreCase);
 
     public string? Get(string key) => KeyValues.TryGetValue(key, out string? v) ? v : null;
@@ -56,6 +60,7 @@ public sealed class VmtMaterial
         SourcePath = SourcePath, ShaderName = ShaderName,
         KeyValues = new Dictionary<string, string>(KeyValues, StringComparer.OrdinalIgnoreCase),
         InheritanceChain = new List<string>(InheritanceChain),
+        MissingInclude = MissingInclude, MissingIncludePath = MissingIncludePath,
     };
 }
 
@@ -118,10 +123,14 @@ public static class VmtLoader
             if (shader.Equals("Patch", StringComparison.OrdinalIgnoreCase))
             {
                 string? include = block.Get("include");
-                if (string.IsNullOrWhiteSpace(include) || vfs == null) return null;
-                var baseMat = Load(vfs, include, depth + 1, visiting);
-                if (baseMat == null) return null;
-                var result = baseMat.Clone();
+                if (string.IsNullOrWhiteSpace(include)) return null;
+                var baseMat = vfs != null ? Load(vfs, include, depth + 1, visiting) : null;
+                // A missing include base (usually content from a Source game that is not installed) must not throw away
+                // the patch's own keys: many patches replace $basetexture or $envmap and still convert. Keep the keys and
+                // remember which base was missing so the exporter can report it.
+                var result = baseMat != null
+                    ? baseMat.Clone()
+                    : new VmtMaterial { SourcePath = id, ShaderName = "LightmappedGeneric", MissingInclude = true, MissingIncludePath = NormalizeMaterialId(include) };
                 result.InheritanceChain.Insert(0, id);
                 // "insert" only adds missing keys; "replace" overwrites.
                 foreach (var child in block.Children)

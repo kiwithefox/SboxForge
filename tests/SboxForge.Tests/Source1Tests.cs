@@ -185,6 +185,33 @@ public class Source1Tests
     }
 
     [Fact]
+    public void VmtLoader_PatchWithMissingBase_KeepsPatchKeysAndReportsMissingInclude()
+    {
+        var (vfs, _, _) = TestEnv.LoadImporter();
+        try
+        {
+            // A Patch whose include base is not installed (common for map pakfile patches of Counter-Strike: Source
+            // materials) must keep its own keys so the exporter can convert or report it properly.
+            string text = "\"patch\"\n{\n\t\"include\" \"materials/not_installed/base.vmt\"\n\t\"replace\"\n\t{\n\t\t\"$basetexture\" \"maps/test/floor\"\n\t\t\"$envmap\" \"maps/test/c0_0_0\"\n\t}\n}\n";
+            var mat = VmtLoader.LoadFromBytes(Encoding.UTF8.GetBytes(text), "maps/test/base_patch", vfs);
+            Assert.NotNull(mat);
+            Assert.True(mat!.MissingInclude);
+            Assert.Equal("not_installed/base", mat.MissingIncludePath);
+            Assert.Equal("LightmappedGeneric", mat.ShaderName);
+            Assert.Equal("maps/test/floor", mat.Get("$basetexture"));
+            Assert.Equal("maps/test/c0_0_0", mat.Get("$envmap"));
+            Assert.Contains("maps/test/base_patch", mat.InheritanceChain);
+
+            // A non-patch material is not marked as missing an include.
+            var plain = VmtLoader.Load(vfs, "wall/wall");
+            Assert.NotNull(plain);
+            Assert.False(plain!.MissingInclude);
+            Assert.Equal("", plain.MissingIncludePath);
+        }
+        finally { vfs.Dispose(); }
+    }
+
+    [Fact]
     public void SkyboxStitcher_BuildsEquirectangularSkyFromSixFaces()
     {
         var (vfs, _, _) = TestEnv.LoadImporter();

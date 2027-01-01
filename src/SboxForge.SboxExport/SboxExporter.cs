@@ -295,7 +295,10 @@ public sealed class SboxExporter
         if (options.WriteScene)
         {
             result.ScenePath = Path.Combine(assetsRoot, "scenes", mapName + ".scene");
-            SceneWriter.Save(result.ScenePath, mapName);
+            var spawn = FindPlayerSpawn(document);
+            if (!spawn.Found)
+                result.Warnings.Add("Scene: the map has no player spawn entity (info_player_*); the PlayerController was placed at the map origin.");
+            SceneWriter.Save(result.ScenePath, mapName, spawn.Position, spawn.Yaw);
             Report(progress, "Writing map files", 2, 3, "scene");
         }
         string startupSceneRel = $"scenes/{mapName}.scene";
@@ -512,6 +515,37 @@ public sealed class SboxExporter
         return JsonSerializer.Serialize(dto, JsonOptions);
     }
 
+    /// <summary>
+    /// First player spawn of the map (info_player_start, then info_player_any, then any other info_player_*).
+    /// The scene's PlayerController rig and Main Camera are placed here so Play starts inside the map.
+    /// </summary>
+    private static (System.Numerics.Vector3 Position, float Yaw, bool Found) FindPlayerSpawn(MapDocument document)
+    {
+        MapEntity? best = null;
+        int bestRank = int.MaxValue;
+        foreach (var e in document.Entities)
+        {
+            string cls = (e.ClassName ?? "").ToLowerInvariant();
+            int rank = cls switch
+            {
+                "info_player_start" => 0,
+                "info_player_any" => 1,
+                _ when cls.StartsWith("info_player_", StringComparison.Ordinal) => 2,
+                _ => -1,
+            };
+            if (rank < 0 || rank >= bestRank) continue;
+            best = e;
+            bestRank = rank;
+            if (rank == 0) break;
+        }
+        if (best == null) return (new System.Numerics.Vector3(0f, 0f, 80f), 0f, false);
+        var origin = best.Origin;
+        float yaw = 0f;
+        var f = MapEntity.ParseFloats(best.Get("angles") ?? best.Get("Angles") ?? "");
+        if (f.Length >= 2 && float.IsFinite(f[1])) yaw = f[1];
+        return (new System.Numerics.Vector3(origin.X, origin.Y, origin.Z), yaw, true);
+    }
+
     private static string BuildReport(MapDocument doc, ExportResult result, string ident, string mapName, string skyName, int entityCount)
     {
         var dto = new Dictionary<string, object?>
@@ -532,6 +566,8 @@ public sealed class SboxExporter
             }).ToList(),
             ["converted_models"] = result.ConvertedModels,
             ["missing_models"] = result.MissingModels,
+            ["stand_in_materials"] = result.Materials.Where(m => m.MissingContent).Select(m => m.SourceMaterial)
+                .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(s => s, StringComparer.OrdinalIgnoreCase).ToList(),
             ["warnings"] = result.Warnings,
             ["errors"] = result.Errors,
             ["files"] = result.Files.OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToList(),

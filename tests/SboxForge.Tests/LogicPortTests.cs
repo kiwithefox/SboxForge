@@ -222,8 +222,9 @@ public class LogicPortTests
         using var parsed = JsonDocument.Parse(json);
         var root = parsed.RootElement;
         Assert.Equal(3, root.GetProperty("ResourceVersion").GetInt32());
-        var mapGo = Assert.Single(root.GetProperty("GameObjects").EnumerateArray());
-        Assert.Equal("Map", mapGo.GetProperty("Name").GetString());
+        var objects = root.GetProperty("GameObjects").EnumerateArray().ToList();
+        Assert.Equal(3, objects.Count);
+        var mapGo = Assert.Single(objects, o => o.GetProperty("Name").GetString() == "Map");
         Assert.Equal("0,0,0", mapGo.GetProperty("Position").GetString());
         Assert.Equal("0,0,0,1", mapGo.GetProperty("Rotation").GetString());
         var comp = Assert.Single(mapGo.GetProperty("Components").EnumerateArray());
@@ -233,6 +234,71 @@ public class LogicPortTests
         Assert.False(comp.GetProperty("UseMapFromLaunch").GetBoolean());
         Assert.DoesNotContain("SboxForge.", json);
         Assert.DoesNotContain("logic_relay", json);
+
+        // The scene ships a playable first-person PlayerController rig and a main camera, so Play works without setup.
+        var playerGo = Assert.Single(objects, o => o.GetProperty("Name").GetString() == "Player Controller");
+        var playerComps = playerGo.GetProperty("Components").EnumerateArray().Select(c => c.GetProperty("__type").GetString()).ToList();
+        Assert.Contains("Sandbox.PlayerController", playerComps);
+        Assert.Contains("Sandbox.Rigidbody", playerComps);
+        Assert.Contains("Sandbox.Movement.MoveModeWalk", playerComps);
+        Assert.Contains("Sandbox.Dresser", playerComps);
+        var pc = playerGo.GetProperty("Components").EnumerateArray().Single(c => c.GetProperty("__type").GetString() == "Sandbox.PlayerController");
+        Assert.False(pc.GetProperty("ThirdPerson").GetBoolean());
+        Assert.True(pc.GetProperty("UseCameraControls").GetBoolean());
+        Assert.True(pc.GetProperty("UseInputControls").GetBoolean());
+        Assert.True(pc.GetProperty("UseLookControls").GetBoolean());
+        var children = playerGo.GetProperty("Children").EnumerateArray().ToList();
+        Assert.Contains(children, c => c.GetProperty("Name").GetString() == "Colliders");
+        Assert.Contains(children, c => c.GetProperty("Name").GetString() == "Body");
+        var camGo = Assert.Single(objects, o => o.GetProperty("Name").GetString() == "Main Camera");
+        var camComp = Assert.Single(camGo.GetProperty("Components").EnumerateArray());
+        Assert.Equal("Sandbox.CameraComponent", camComp.GetProperty("__type").GetString());
+        Assert.True(camComp.GetProperty("IsMainCamera").GetBoolean());
+
+        // Every component and game object reference must point at a GUID that exists in the scene.
+        var guids = new HashSet<string>();
+        void Collect(JsonElement go)
+        {
+            guids.Add(go.GetProperty("__guid").GetString()!);
+            foreach (var c in go.GetProperty("Components").EnumerateArray()) guids.Add(c.GetProperty("__guid").GetString()!);
+            foreach (var ch in go.GetProperty("Children").EnumerateArray()) Collect(ch);
+        }
+        foreach (var o in objects) Collect(o);
+        var referenceCount = 0;
+        void CheckReferences(JsonElement el)
+        {
+            if (el.ValueKind == JsonValueKind.Object)
+            {
+                if (el.TryGetProperty("_type", out var refType) && refType.GetString() is "component" or "gameobject")
+                {
+                    Assert.True(guids.Contains(el.GetProperty("go").GetString()!), "dangling game object reference " + el.GetProperty("go").GetString());
+                    if (el.TryGetProperty("component_id", out var cid)) Assert.True(guids.Contains(cid.GetString()!), "dangling component reference " + cid.GetString());
+                    referenceCount++;
+                }
+                foreach (var p in el.EnumerateObject()) CheckReferences(p.Value);
+            }
+            else if (el.ValueKind == JsonValueKind.Array) foreach (var item in el.EnumerateArray()) CheckReferences(item);
+        }
+        foreach (var o in objects) CheckReferences(o);
+        Assert.True(referenceCount >= 4, "expected the player rig references to be present");
+    }
+
+    [Fact]
+    public void SceneWriter_PlacesPlayerAtRequestedSpawnAndYaw()
+    {
+        string json = SceneWriter.Write("scene_spawn", new System.Numerics.Vector3(100f, -200f, 64f), 90f);
+        using var parsed = JsonDocument.Parse(json);
+        var objects = parsed.RootElement.GetProperty("GameObjects").EnumerateArray().ToList();
+        var playerGo = objects.Single(o => o.GetProperty("Name").GetString() == "Player Controller");
+        Assert.Equal("100,-200,68", playerGo.GetProperty("Position").GetString());
+        var rot = playerGo.GetProperty("Rotation").GetString()!.Split(',');
+        Assert.Equal("0", rot[0]);
+        Assert.Equal("0", rot[1]);
+        Assert.Equal(0.7071, double.Parse(rot[2], System.Globalization.CultureInfo.InvariantCulture), 3);
+        Assert.Equal(0.7071, double.Parse(rot[3], System.Globalization.CultureInfo.InvariantCulture), 3);
+        var camGo = objects.Single(o => o.GetProperty("Name").GetString() == "Main Camera");
+        Assert.Equal("100,-200,132", camGo.GetProperty("Position").GetString());
+        Assert.Equal(playerGo.GetProperty("Rotation").GetString(), camGo.GetProperty("Rotation").GetString());
     }
 
     [Fact]
