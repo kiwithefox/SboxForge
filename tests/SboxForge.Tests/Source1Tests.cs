@@ -4,6 +4,7 @@ using SboxForge.Core.Math;
 using SboxForge.Source1.Bsp;
 using SboxForge.Source1.Conversion;
 using SboxForge.Source1.KeyValues;
+using SboxForge.Source1.Models;
 using SboxForge.Source1.Vfs;
 using SboxForge.Source1.Vmt;
 using SboxForge.Source1.Vtf;
@@ -457,7 +458,7 @@ public class Source1Tests
     {
         var bsp = TestEnv.ParseBsp();
         Assert.Single(bsp.GameLumps);
-        Assert.Equal("sprp", bsp.GameLumps[0].FourCC);
+        Assert.Equal("prps", bsp.GameLumps[0].FourCC);
         Assert.Equal(10, bsp.GameLumps[0].Version);
         Assert.NotNull(bsp.StaticProps);
         var sp = bsp.StaticProps!;
@@ -474,6 +475,27 @@ public class Source1Tests
     }
 
     [Fact]
+    public void StaticPropGameLump_AcceptsLegacyByteSwappedId()
+    {
+        // Real Source maps store the id as MAKEID('s','p','r','p') = 0x73707270 (file bytes "prps"). A few old
+        // third-party packers wrote the opposite byte order; both spellings must still import the static props.
+        byte[] bytes = (byte[])TestEnv.BspBytes().Clone();
+        var original = BspFile.Parse(bytes, "synthetic_room.bsp");
+        var lump = Assert.Single(original.GameLumps);
+        Assert.Equal(StaticPropParser.SprpFourCC, lump.Id);
+        int gameStart = lump.FileOffset - 20; // 4 byte count + one 16 byte entry sit in front of the payload
+        BitConverter.TryWriteBytes(bytes.AsSpan(gameStart + 4, 4), StaticPropParser.LegacySprpFourCC);
+
+        var legacy = BspFile.Parse(bytes, "synthetic_room.bsp");
+        var legacyLump = Assert.Single(legacy.GameLumps);
+        Assert.Equal(StaticPropParser.LegacySprpFourCC, legacyLump.Id);
+        Assert.Equal("sprp", legacyLump.FourCC);
+        Assert.NotNull(legacy.StaticProps);
+        Assert.Single(legacy.StaticProps!.Props);
+        Assert.Equal("models/props_c17/oildrum001.mdl", legacy.StaticProps.ModelNames[0]);
+    }
+
+    [Fact]
     public void DependencyScanner_FindsMaterialsModelsAndSky()
     {
         var bsp = TestEnv.ParseBsp();
@@ -486,5 +508,85 @@ public class Source1Tests
         Assert.Contains("models/props_c17/oildrum001.mdl", deps.Models);
         Assert.True(deps.TotalDependencies >= 5);
         Assert.Empty(deps.Sounds);
+    }
+
+    [Fact]
+    public void StudioModelExtractor_AppliesEveryVvdFixupRunInTableOrder()
+    {
+        // The VVD fixup table defines the final vertex array: each entry copies one run of raw vertices, in table
+        // order. Entries are not grouped by LOD, so LOD 0 indexes can point at runs stored behind lod > 0 entries
+        // (real multi-LOD models such as door01_left do this). Skipping non-zero lod entries loses most vertices
+        // and leaves broken fragments.
+        static void PutI(byte[] b, int o, int v) => BinaryPrimitives.WriteInt32LittleEndian(b.AsSpan(o, 4), v);
+        static void PutV(byte[] b, int o, float x, float y, float z)
+        {
+            BitConverter.TryWriteBytes(b.AsSpan(o, 4), x);
+            BitConverter.TryWriteBytes(b.AsSpan(o + 4, 4), y);
+            BitConverter.TryWriteBytes(b.AsSpan(o + 8, 4), z);
+        }
+
+        const int checksum = 1234;
+        // Minimal StudioMDL: one body part, one model, one mesh at vertex offset 0.
+        var mdl = new byte[624];
+        Encoding.ASCII.GetBytes("IDST").CopyTo(mdl, 0);
+        PutI(mdl, 4, 49); PutI(mdl, 8, checksum);
+        PutI(mdl, 204, 1); PutI(mdl, 208, 244);                    // one texture struct at 244, material name at 308
+        PutI(mdl, 220, 1); PutI(mdl, 224, 1); PutI(mdl, 228, 320); // one skin family, one reference at 320
+        PutI(mdl, 232, 1); PutI(mdl, 236, 324);                    // one body part at 324
+        PutI(mdl, 244, 64); Encoding.ASCII.GetBytes("test/mat").CopyTo(mdl, 308);
+        PutI(mdl, 324, 16); PutI(mdl, 328, 1); PutI(mdl, 336, 36); // part name "Body" at 340, model at 360
+        Encoding.ASCII.GetBytes("Body").CopyTo(mdl, 340);
+        Encoding.ASCII.GetBytes("mesh").CopyTo(mdl, 360);
+        PutI(mdl, 360 + 72, 1); PutI(mdl, 360 + 76, 148);          // one mesh at 508
+        PutI(mdl, 508 + 8, 4);                                     // four mesh vertices, vertex offset 0
+
+        // VVD: four raw vertices; two fixup runs: raw[2..4) with lod 1 copied first, then raw[0..2) with lod 0.
+        var vvd = new byte[280];
+        Encoding.ASCII.GetBytes("IDSV").CopyTo(vvd, 0);
+        PutI(vvd, 4, 4); PutI(vvd, 8, checksum);
+        PutI(vvd, 12, 2); PutI(vvd, 16, 4); PutI(vvd, 20, 2);      // 2 LODs, LOD 0 uses all 4 reordered vertices
+        PutI(vvd, 48, 2); PutI(vvd, 52, 64); PutI(vvd, 56, 88);
+        PutI(vvd, 64, 1); PutI(vvd, 68, 2); PutI(vvd, 72, 2);      // fixup 0: lod 1, source vertex 2, count 2
+        PutI(vvd, 76, 0); PutI(vvd, 80, 0); PutI(vvd, 84, 2);      // fixup 1: lod 0, source vertex 0, count 2
+        (float X, float Y, float Z)[] raw = { (0, 0, 0), (0, 0, 10), (5, 0, 0), (0, 7, 0) };
+        for (int i = 0; i < raw.Length; i++) PutV(vvd, 88 + i * 48 + 16, raw[i].X, raw[i].Y, raw[i].Z);
+        // Final vertex order: raw2 (5,0,0), raw3 (0,7,0), raw0 (0,0,0), raw1 (0,0,10).
+
+        // VTX: one triangle that uses mesh vertex ids 1, 2 and 3.
+        var vtx = new byte[158];
+        PutI(vtx, 0, 7); PutI(vtx, 16, checksum); PutI(vtx, 28, 1); PutI(vtx, 32, 36);
+        PutI(vtx, 36, 1); PutI(vtx, 40, 8);                        // body part at 44: one model
+        PutI(vtx, 44, 1); PutI(vtx, 48, 8);                        // model at 52: one LOD
+        PutI(vtx, 52, 1); PutI(vtx, 56, 12);                       // LOD at 64: one mesh
+        PutI(vtx, 64, 1); PutI(vtx, 68, 9);                        // mesh at 73: one strip group
+        const int sg = 73;
+        PutI(vtx, sg, 3); PutI(vtx, sg + 4, 25); PutI(vtx, sg + 8, 3); PutI(vtx, sg + 12, 79);
+        PutI(vtx, sg + 16, 1); PutI(vtx, sg + 20, 52);
+        for (int i = 0; i < 3; i++) BinaryPrimitives.WriteUInt16LittleEndian(vtx.AsSpan(sg + 25 + i * 9 + 4, 2), (ushort)(i + 1));
+        PutI(vtx, sg + 52, 3); PutI(vtx, sg + 56, 0); vtx[sg + 52 + 18] = 1; // strip of 3 indices, triangle list
+        BinaryPrimitives.WriteUInt16LittleEndian(vtx.AsSpan(sg + 79, 2), 0);
+        BinaryPrimitives.WriteUInt16LittleEndian(vtx.AsSpan(sg + 81, 2), 1);
+        BinaryPrimitives.WriteUInt16LittleEndian(vtx.AsSpan(sg + 83, 2), 2);
+
+        string tempDir = TestEnv.NewTempDir("model");
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(tempDir, "models", "test"));
+            File.WriteAllBytes(Path.Combine(tempDir, "models", "test", "fixup_test.mdl"), mdl);
+            File.WriteAllBytes(Path.Combine(tempDir, "models", "test", "fixup_test.vvd"), vvd);
+            File.WriteAllBytes(Path.Combine(tempDir, "models", "test", "fixup_test.dx90.vtx"), vtx);
+            using var vfs = new VirtualFileSystem();
+            vfs.AddLooseDirectory(tempDir, "Model Dir", VfsLayerCategory.AddonDirectory, 100);
+
+            var model = StudioModelExtractor.Extract(vfs, "models/test/fixup_test.mdl");
+            var mesh = Assert.Single(Assert.Single(model.BodyParts).Meshes);
+            Assert.Equal("test/mat", mesh.Material);
+            Assert.Equal(new[] { 0, 1, 2 }, mesh.Indices);
+            Assert.Equal(3, mesh.Vertices.Count);
+            Assert.Equal(new System.Numerics.Vector3(0, 7, 0), mesh.Vertices[0].Position);
+            Assert.Equal(new System.Numerics.Vector3(0, 0, 0), mesh.Vertices[1].Position);
+            Assert.Equal(new System.Numerics.Vector3(0, 0, 10), mesh.Vertices[2].Position);
+        }
+        finally { TestEnv.TryDelete(tempDir); }
     }
 }

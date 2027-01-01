@@ -24,6 +24,7 @@ string[] lowered = args.Select(a => a.ToLowerInvariant()).ToArray();
         Console.WriteLine("      --vpk <gameDir>                 Game / mod folder to discover VPK archives from (repeatable)");
         Console.WriteLine("      --clips / --no-props / --no-displacements / --no-brush-entities / --no-lights");
         Console.WriteLine("      --no-steam                      Skip installed Steam content (with --import)");
+        Console.WriteLine("      --no-polish                     Turn off auto polish (smooth mesh normals and new normal-map textures)");
         Console.WriteLine("      --summary <file>                Write a JSON batch summary (default: <out>\\sboxforge_batch_summary.json)");
         Console.WriteLine("      --recursive                     Search folders for .bsp files recursively");
         return 0;

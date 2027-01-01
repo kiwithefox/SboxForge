@@ -322,7 +322,7 @@ public sealed unsafe partial class EditorApplication
         OutputDirectory = o.OutputDirectory, AddonIdent = o.AddonIdent, CreateAddonSubfolder = o.CreateAddonSubfolder,
         FlipNormalMapY = o.FlipNormalMapY, WriteVmap = o.WriteVmap, WriteScene = o.WriteScene, WriteSbproj = o.WriteSbproj,
         CopyEntityMappings = o.CopyEntityMappings, RunResourceCompiler = o.RunResourceCompiler, ResourceCompilerPath = o.ResourceCompilerPath,
-        SkyName = o.SkyName, SkyWidth = o.SkyWidth, SkyHeight = o.SkyHeight, MaxTextureSize = o.MaxTextureSize,
+        SkyName = o.SkyName, SkyWidth = o.SkyWidth, SkyHeight = o.SkyHeight, MaxTextureSize = o.MaxTextureSize, AutoPolish = o.AutoPolish,
     };
 
     /// <summary>Creates a fresh VFS from every enabled content mount: game VPK folders, GMod addon folders, GMA archives and loose folders.</summary>
@@ -685,6 +685,8 @@ public sealed unsafe partial class EditorApplication
         CheckBox("Copy entity mappings", _exportOptions.CopyEntityMappings, v => _exportOptions.CopyEntityMappings = v);
         ImGui.SameLine();
         CheckBox("Flip normal map green channel", _exportOptions.FlipNormalMapY, v => _exportOptions.FlipNormalMapY = v);
+        ImGui.SameLine();
+        CheckBox("Auto polish (smooth geometry + new textures)", _exportOptions.AutoPolish, v => _exportOptions.AutoPolish = v);
         CheckBox("Run resource compiler (optional)", _exportOptions.RunResourceCompiler, v => _exportOptions.RunResourceCompiler = v);
         if (_exportOptions.RunResourceCompiler)
         {

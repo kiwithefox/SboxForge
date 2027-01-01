@@ -8,6 +8,7 @@ using SboxForge.Core.Math;
 using SboxForge.Core.Mesh;
 using SboxForge.Core.Project;
 using SboxForge.SboxExport;
+using SboxForge.SboxExport.Dmx;
 using SboxForge.SboxExport.Materials;
 using SboxForge.SboxExport.Models;
 using SboxForge.Source1.Bsp;
@@ -455,9 +456,14 @@ public class ImportExportTests
             string P(string rel) => Path.Combine(result.AddonRoot, rel.Replace('/', Path.DirectorySeparatorChar));
             string A(string rel) => P("Assets/" + rel);
             Assert.True(File.Exists(A(fb.VmatPath)));
-            string standInColor = fb.Textures.Single();
+            string standInColor = fb.Textures.First(t => t.EndsWith("_color.png", StringComparison.OrdinalIgnoreCase));
             Assert.True(File.Exists(A(standInColor)));
             Assert.Contains("TextureColor \"" + standInColor + "\"", File.ReadAllText(A(fb.VmatPath)));
+            // Auto polish also derives a new normal-map texture for the generated stand-in.
+            Assert.True(fb.DerivedNormal);
+            string standInNormal = fb.Textures.First(t => t.EndsWith("_normal.png", StringComparison.OrdinalIgnoreCase));
+            Assert.True(File.Exists(A(standInNormal)));
+            Assert.Contains("TextureNormal \"" + standInNormal + "\"", File.ReadAllText(A(fb.VmatPath)));
             Assert.Contains(fb.Warnings, w => w.Contains("stand-in", StringComparison.OrdinalIgnoreCase));
             // The exported map must reference the generated VMAT, not the source path that does not exist.
             string vmapText = Encoding.UTF8.GetString(File.ReadAllBytes(result.VmapPath));
@@ -508,11 +514,12 @@ public class ImportExportTests
         Assert.Contains("usemtl mat_0", obj.ObjText);
         Assert.Contains("newmtl mat_0", obj.MtlText);
         // Source clockwise triangles become counter-clockwise OBJ faces: corners 1 and 2 swap places.
-        Assert.Contains("v 0 0 0\nv 0 50 0\nv 100 0 0\n", obj.ObjText.Replace("\r\n", "\n"));
+        // Source (x, y, z) is written as (y, z, x) because s&box's OBJ importer maps OBJ (x, y, z) to engine (z, x, y).
+        Assert.Contains("v 0 0 0\nv 50 0 0\nv 0 0 100\n", obj.ObjText.Replace("\r\n", "\n"));
         Assert.Contains("f 1/1/1 2/2/2 3/3/3", obj.ObjText);
-        Assert.Contains("v 100 0 0", obj.ObjText);
+        Assert.Contains("v 0 0 100", obj.ObjText);
         Assert.Contains("vt 1 1", obj.ObjText);
-        Assert.Contains("vn 0 0 1", obj.ObjText);
+        Assert.Contains("vn 0 1 0", obj.ObjText);
 
         var placeholder = ObjModelExporter.CreatePlaceholder(_ => "materials/sboxforge/fallback.vmat", "box_materials.mtl");
         Assert.Equal(12, placeholder.TriangleCount); // 6 quads -> 12 triangles
@@ -695,6 +702,89 @@ public class ImportExportTests
             var monitor = converter.Convert("water/monitor");
             Assert.True(monitor.Generated);
             Assert.Empty(monitor.Warnings);
+        }
+        finally { TestEnv.TryDelete(dir); }
+    }
+
+    [Fact]
+    public void AutoPolish_SmoothsShallowCreasesAndKeepsHardEdges()
+    {
+        // Face A is a flat floor quad; face B is hinged along its top edge and tilted 30 degrees, so the two
+        // face normals differ by 30 degrees (a shallow crease that auto polish should blend).
+        var positions = new List<Vector3>
+        {
+            new(-1, -1, 0), new(1, -1, 0), new(1, 0, 0), new(-1, 0, 0),
+            new(-1, 0.8660254f, -0.5f), new(1, 0.8660254f, -0.5f),
+        };
+        var faces = new[] { new[] { 0, 1, 2, 3 }, new[] { 5, 4, 3, 2 } };
+        var smoothed = VmapWriter.ComputeSmoothedNormals(positions, faces);
+        Vector3 expectedBlend = Vector3.Normalize(new Vector3(0, 0, 1) + new Vector3(0, 0.5f, 0.8660254f));
+        Assert.True(Vector3.Distance(Vector3.UnitZ, smoothed[0][0]) < 1e-4f, "a corner that is not on the crease keeps the flat normal");
+        Assert.True(Vector3.Distance(expectedBlend, smoothed[0][2]) < 1e-3f, "the hinge corner blends both face normals");
+        Assert.True(Vector3.Distance(expectedBlend, smoothed[1][3]) < 1e-3f);
+        Assert.True(Vector3.Distance(new Vector3(0, 0.5f, 0.8660254f), smoothed[1][0]) < 1e-3f, "a far corner keeps its own face normal");
+
+        // A vertical wall meets the floor at 90 degrees: sharper than the 60 degree limit, so both stay hard.
+        var boxPositions = new List<Vector3>
+        {
+            new(-1, -1, 0), new(1, -1, 0), new(1, 0, 0), new(-1, 0, 0), new(-1, 0, 1), new(1, 0, 1),
+        };
+        var hard = VmapWriter.ComputeSmoothedNormals(boxPositions, faces);
+        Assert.True(Vector3.Distance(Vector3.UnitZ, hard[0][2]) < 1e-4f, "the floor keeps its normal at a box corner");
+        Assert.True(Vector3.Distance(new Vector3(0, -1, 0), hard[1][3]) < 1e-4f, "the wall keeps its normal at a box corner");
+        Assert.True(Vector3.Distance(new Vector3(0, -1, 0), hard[1][0]) < 1e-4f);
+    }
+
+    [Fact]
+    public void AutoPolish_DerivesNormalMapFromColourTextureAndSkipsUnlit()
+    {
+        string dir = TestEnv.NewTempDir("autopolish");
+        try
+        {
+            using var vfs = new VirtualFileSystem();
+            string src = Path.Combine(dir, "src");
+            Directory.CreateDirectory(Path.Combine(src, "materials", "test"));
+            File.WriteAllText(Path.Combine(src, "materials", "test", "plain.vmt"), "\"LightmappedGeneric\"\n{\n\t\"$basetexture\" \"test/plain\"\n}\n");
+            // Left half dark, right half bright: the luminance step must tilt the derived normals sideways.
+            File.WriteAllBytes(Path.Combine(src, "materials", "test", "plain.vtf"), SyntheticBspBuilder.CreateRgba8888Vtf(16, 16, (x, _) =>
+            {
+                byte v = x < 8 ? (byte)30 : (byte)220;
+                return (v, v, v, (byte)255);
+            }));
+            File.WriteAllText(Path.Combine(src, "materials", "test", "glow.vmt"), "\"UnlitGeneric\"\n{\n\t\"$basetexture\" \"test/plain\"\n}\n");
+            vfs.AddLooseDirectory(src, "Test Source");
+
+            string addonRoot = Path.Combine(dir, "addon");
+            Directory.CreateDirectory(addonRoot);
+            var polished = new MaterialConverter(vfs, new MaterialConvertOptions { AddonRoot = addonRoot, AutoPolish = true });
+            var plain = polished.Convert("test/plain");
+            Assert.True(plain.Converted);
+            Assert.True(plain.DerivedNormal);
+            Assert.Contains("materials/test/plain_normal.png", plain.Textures);
+            Assert.True(File.Exists(Path.Combine(addonRoot, "materials", "test", "plain_normal.png")));
+            string vmat = File.ReadAllText(Path.Combine(addonRoot, "materials", "test", "plain.vmat"));
+            Assert.Contains("TextureNormal \"materials/test/plain_normal.png\"", vmat);
+            var normal = ConvertPng(File.ReadAllBytes(Path.Combine(addonRoot, "materials", "test", "plain_normal.png")));
+            Assert.Equal(16, normal.Width);
+            var step = normal.Get(8, 8);
+            Assert.True(step.R < 120 || step.R > 136, $"the luminance step should tilt the normal sideways: R={step.R}");
+            Assert.InRange(step.B, 200, 255);
+            Assert.InRange(normal.Get(4, 4).R, 120, 136); // flat area stays close to straight up
+
+            // Unlit materials never shade normals, so auto polish does not derive a normal map for them.
+            var glow = polished.Convert("test/glow");
+            Assert.False(glow.DerivedNormal);
+            Assert.DoesNotContain(glow.Textures, t => t.EndsWith("_normal.png", StringComparison.OrdinalIgnoreCase));
+            // The unlit shader keeps its constant TextureNormal, but no normal-map texture path is written.
+            Assert.DoesNotContain("TextureNormal \"materials/", File.ReadAllText(Path.Combine(addonRoot, "materials", "test", "glow.vmat")));
+
+            // With auto polish off, the material stays exactly as before: colour only.
+            string plainRoot = Path.Combine(dir, "plainaddon");
+            Directory.CreateDirectory(plainRoot);
+            var off = new MaterialConverter(vfs, new MaterialConvertOptions { AddonRoot = plainRoot, AutoPolish = false }).Convert("test/plain");
+            Assert.False(off.DerivedNormal);
+            Assert.False(File.Exists(Path.Combine(plainRoot, "materials", "test", "plain_normal.png")));
+            Assert.DoesNotContain("TextureNormal", File.ReadAllText(Path.Combine(plainRoot, "materials", "test", "plain.vmat")));
         }
         finally { TestEnv.TryDelete(dir); }
     }

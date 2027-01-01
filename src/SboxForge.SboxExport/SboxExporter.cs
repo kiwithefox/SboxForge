@@ -32,6 +32,11 @@ public sealed class ExportOptions
     public int SkyWidth { get; set; } = 1024;
     public int SkyHeight { get; set; } = 512;
     public int MaxTextureSize { get; set; }
+    /// <summary>
+    /// Auto polish (default on): smooths mesh normals across shallow creases so curved brushwork and terrain shade
+    /// smoothly, and derives new normal-map textures from the colour texture for materials that have none.
+    /// </summary>
+    public bool AutoPolish { get; set; } = true;
 }
 
 public sealed class ExportProgress
@@ -64,6 +69,10 @@ public sealed class ExportResult
     public int ConvertedMaterialCount => Materials.Count(m => m.Converted);
     public int FallbackMaterialCount => Materials.Count(m => m.Fallback);
     public int GeneratedMaterialCount => Materials.Count(m => m.Generated);
+    /// <summary>Materials that received a new, derived normal-map texture from auto polish.</summary>
+    public int DerivedNormalCount => Materials.Count(m => m.DerivedNormal);
+    /// <summary>True when the export ran with auto polish enabled.</summary>
+    public bool AutoPolishEnabled { get; set; }
 }
 
 /// <summary>
@@ -92,7 +101,7 @@ public sealed class SboxExporter
         ArgumentNullException.ThrowIfNull(vfs);
         options ??= new ExportOptions();
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        var result = new ExportResult();
+        var result = new ExportResult { AutoPolishEnabled = options.AutoPolish };
         if (string.IsNullOrWhiteSpace(options.OutputDirectory))
         {
             result.Errors.Add("No output directory was selected.");
@@ -151,6 +160,7 @@ public sealed class SboxExporter
         var materialOptions = new MaterialConvertOptions
         {
             AddonRoot = assetsRoot, FlipNormalMapY = options.FlipNormalMapY, SkyWidth = options.SkyWidth, SkyHeight = options.SkyHeight, MaxTextureSize = options.MaxTextureSize,
+            AutoPolish = options.AutoPolish,
         };
         var converter = new MaterialConverter(vfs, materialOptions);
         converter.EnsureFallback();
@@ -288,7 +298,7 @@ public sealed class SboxExporter
         {
             result.VmapPath = Path.Combine(assetsRoot, "maps", mapName + ".vmap");
             var vmapWarnings = new List<string>();
-            VmapWriter.Save(document, result.VmapPath, skyName, skyMaterialPath, vmapWarnings, sourceMaterialsOut, modelMap);
+            VmapWriter.Save(document, result.VmapPath, skyName, skyMaterialPath, vmapWarnings, sourceMaterialsOut, modelMap, options.AutoPolish);
             result.Warnings.AddRange(vmapWarnings);
             Report(progress, "Writing map files", 1, 3, "vmap");
         }
@@ -330,6 +340,7 @@ public sealed class SboxExporter
             foreach (string w in result.Warnings) if (!importReport.Warnings.Contains(w)) importReport.Warnings.Add(w);
         }
 
+        result.ElapsedSeconds = sw.Elapsed.TotalSeconds;
         result.ReportPath = Path.Combine(addonRoot, "sboxforge_export_report.json");
         WriteText(addonRoot, "sboxforge_export_report.json", BuildReport(document, result, addonIdent, mapName, skyName, entityCount));
 
@@ -564,6 +575,8 @@ public sealed class SboxExporter
                 ["source"] = m.SourceMaterial, ["vmat"] = m.VmatPath, ["converted"] = m.Converted, ["fallback"] = m.Fallback, ["shader"] = m.Shader,
                 ["textures"] = m.Textures, ["message"] = m.Message, ["warnings"] = m.Warnings,
             }).ToList(),
+            ["auto_polish"] = result.AutoPolishEnabled,
+            ["derived_normal_materials"] = result.DerivedNormalCount,
             ["converted_models"] = result.ConvertedModels,
             ["missing_models"] = result.MissingModels,
             ["stand_in_materials"] = result.Materials.Where(m => m.MissingContent).Select(m => m.SourceMaterial)

@@ -18,7 +18,9 @@ public sealed class ObjModelExport
 
 /// <summary>
 /// Writes Wavefront OBJ + MTL and a modeldoc30 .vmdl. s&amp;box's ModelDoc compiler does not read GLB; it imports
-/// .obj render meshes (Z-up, counter-clockwise faces) with per-face material slots remapped to VMAT files.
+/// .obj render meshes with per-face material slots remapped to VMAT files. The importer maps OBJ (x, y, z) to engine
+/// (z, x, y), so the OBJ writer stores Source (x, y, z) as (y, z, x). That cyclic permutation has determinant +1, which
+/// keeps face winding. After the importer's mapping the compiled model is in Source model space (Z up, X forward).
 /// </summary>
 public static class ObjModelExporter
 {
@@ -157,15 +159,15 @@ public static class ObjModelExporter
             obj.Append("usemtl ").Append(name).Append('\n');
             foreach (var tri in tris)
             {
-                AppendCorner(obj, "v ", tri.P0);
-                AppendCorner(obj, "v ", tri.P1);
-                AppendCorner(obj, "v ", tri.P2);
+                AppendCorner(obj, "v ", ToObjAxis(tri.P0));
+                AppendCorner(obj, "v ", ToObjAxis(tri.P1));
+                AppendCorner(obj, "v ", ToObjAxis(tri.P2));
                 AppendCorner(obj, "vt ", tri.U0);
                 AppendCorner(obj, "vt ", tri.U1);
                 AppendCorner(obj, "vt ", tri.U2);
-                AppendCorner(obj, "vn ", tri.N0);
-                AppendCorner(obj, "vn ", tri.N1);
-                AppendCorner(obj, "vn ", tri.N2);
+                AppendCorner(obj, "vn ", ToObjAxis(tri.N0));
+                AppendCorner(obj, "vn ", ToObjAxis(tri.N1));
+                AppendCorner(obj, "vn ", ToObjAxis(tri.N2));
                 obj.Append("f ")
                    .Append(nextIndex).Append('/').Append(nextIndex).Append('/').Append(nextIndex).Append(' ')
                    .Append(nextIndex + 1).Append('/').Append(nextIndex + 1).Append('/').Append(nextIndex + 1).Append(' ')
@@ -180,6 +182,9 @@ public static class ObjModelExporter
     }
 
     private static string F(float v) => float.IsFinite(v) ? v.ToString("0.######", CultureInfo.InvariantCulture) : "0";
+
+    /// <summary>Source model-space vector to the axis order s&amp;box's OBJ importer expects (see class remarks).</summary>
+    private static Vector3 ToObjAxis(Vector3 v) => new(v.Y, v.Z, v.X);
 
     private static void AppendCorner(StringBuilder sb, string prefix, Vector3 v)
     {

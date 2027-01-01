@@ -15,6 +15,7 @@ Made By Kiwi The Pscychedelic Fox.
 - **Sculpting.** Turn on Sculpt mode in the Tools panel and left-drag in a viewport to raise, lower, smooth or flatten the selected mesh or displacement with a brush.
 - **Inspector and outliner.** Edit object transforms and mesh properties, layers, entity key-values and connections, and document settings. Edits can be undone and redone. **Edit > Undo history** lists every step and lets you jump back or forward.
 - **Addon export.** Writes a ready-to-open s&box project: a valid `.sbproj`, everything under `Assets/` — a binary DMX `.vmap` (real `CMapRootElement` / `CMapMesh` / `CMapEntity` format), a `.scene` with a `Sandbox.MapInstance`, `.vmat` materials that use the real s&box shader variables, and `.vmdl` models compiled from OBJ + MTL sources — plus entity mappings and an export report. Open the project folder in the s&box editor; the editor compiles the materials and models, and Hammer compiles the `.vmap` into the map that the scene loads. Export settings are remembered per project; **File > Export again** repeats the last export and writes the same models and props again.
+- **Auto polish.** Exports smooth geometry shading by default: face normals that meet at a shallow angle are blended into smooth vertex normals, and hard corners stay sharp. Materials that have no bump map also get a new normal-map texture derived from their colour texture, including generated stand-ins. Turn it off with **Auto polish** in the export dialog or with `--no-polish` on the command line.
 - **Projects and prefabs.** Save and load `.sforge` projects. Save a selection as a `.sfprefab` prefab and place it in this map or another one. Append a BSP map or a project to the open map, or open several maps in separate windows. Align and distribute selections from the Edit menu.
 - **Material repair.** The Materials panel lists every material of the map with its state (OK, missing VMT, missing texture, built-in). Replace a material with one from the mounted content, or give it a flat colour; the exporter writes a real solid-colour material for it.
 - **Logic panel.** The Logic panel shows entity connections and resolves common logic targets (`logic_auto`, `logic_relay`, `logic_timer`, `func_button`, `func_door`, `func_door_rotating`, `trigger_multiple`). The exported project uses only real s&box types; Source I/O logic is not converted to game code.
@@ -138,6 +139,7 @@ SboxForge.App --import <path...> [--out <addonDir>] [options]
 | `--no-brush-entities` | Skip brush entities |
 | `--no-lights` | Skip lights and environment entities |
 | `--no-steam` | Do not scan installed Steam content (CLI import only). Only useful for tests: without Steam content, more materials and models need stand-ins. |
+| `--no-polish` | Turn off auto polish (mesh normal smoothing and new normal-map textures). Auto polish is on by default; `--polish` turns it back on. |
 | `--summary <file>` | Batch import: write the JSON summary to this file |
 | `--recursive` | Batch import: search folders for `.bsp` files recursively |
 

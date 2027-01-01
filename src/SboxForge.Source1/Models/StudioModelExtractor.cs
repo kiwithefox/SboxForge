@@ -288,11 +288,14 @@ public static class StudioModelExtractor
         var result = new List<StudioVertex>();
         if (numFixups > 0 && fixupStart > 0 && fixupStart + numFixups * 12 <= vvd.Length && lod0Count >= 0 && lod0Count <= 2_000_000)
         {
+            // The fixup table defines the order of the final vertex array: every entry is one contiguous run copied
+            // from the raw data, in table order. Entries are not grouped by LOD (a LOD 0 mesh can span several runs,
+            // and lower-LOD runs can come first), so every entry must be copied, not only the ones with lod == 0.
             for (int i = 0; i < numFixups; i++)
             {
                 int f = fixupStart + i * 12;
-                int lod = I32(vvd, f), sourceVertex = I32(vvd, f + 4), count = I32(vvd, f + 8);
-                if (lod != 0 || count <= 0) continue;
+                int sourceVertex = I32(vvd, f + 4), count = I32(vvd, f + 8);
+                if (count <= 0) continue;
                 if (sourceVertex < 0 || sourceVertex + count > rawCount)
                 {
                     warnings.Add("VVD fixup entry lies outside raw vertex data.");

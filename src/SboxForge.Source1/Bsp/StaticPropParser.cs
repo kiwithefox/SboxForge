@@ -5,10 +5,14 @@ using SboxForge.Core.Math;
 
 namespace SboxForge.Source1.Bsp;
 
-/// <summary>Parses game lump 0x73707270 ('sprp') versions 4 through 11.</summary>
+/// <summary>Parses the static prop game lump ('sprp', id 0x73707270) versions 4 through 11.</summary>
 public static class StaticPropParser
 {
-    public const int SprpFourCC = 0x70727073; // 's','p','r','p' read as little endian uint
+    // Source builds the lump id with a big-endian fourcc macro: MAKEID('s','p','r','p') = 0x73707270.
+    // The bytes in a real BSP file therefore read "prps" (gm_construct.bsp, Test.bsp and EvoCity all use this).
+    public const int SprpFourCC = 0x73707270;
+    /// <summary>Byte-swapped id written by a few third-party packers; still accepted when reading the game lump.</summary>
+    public const int LegacySprpFourCC = 0x70727073;
 
     public static BspStaticPropLump Parse(byte[] data, ushort version)
     {

@@ -251,13 +251,21 @@ public class CoreTests
     [Fact]
     public void SourceAngles_QuaternionRoundtrip_PreservesOrientation()
     {
-        var angles = new SourceAngles(15, 40, -10);
-        var q = SourceAngles.ToQuaternion(angles);
-        Assert.InRange(q.Length(), 0.999f, 1.001f);
-        var back = SourceAngles.FromQuaternion(q);
-        var v1 = Vector3.Transform(Vector3.UnitX, q);
-        var v2 = Vector3.Transform(Vector3.UnitX, SourceAngles.ToQuaternion(back));
-        Assert.InRange(Vector3.Distance(v1, v2), 0f, 0.001f);
+        foreach (var angles in new[] { new SourceAngles(15, 40, -10), new SourceAngles(0, 270, -2), new SourceAngles(0, 90, 180), new SourceAngles(-5, 120, 80), new SourceAngles(0, 0, 9) })
+        {
+            var q = SourceAngles.ToQuaternion(angles);
+            Assert.InRange(q.Length(), 0.999f, 1.001f);
+            var back = SourceAngles.FromQuaternion(q);
+            var q2 = SourceAngles.ToQuaternion(back);
+            // Check forward and up: checking forward alone misses a flipped roll (a ceiling lamp turned upside down).
+            Assert.InRange(Vector3.Distance(Vector3.Transform(Vector3.UnitX, q), Vector3.Transform(Vector3.UnitX, q2)), 0f, 0.001f);
+            Assert.InRange(Vector3.Distance(Vector3.Transform(Vector3.UnitZ, q), Vector3.Transform(Vector3.UnitZ, q2)), 0f, 0.001f);
+        }
+        // A pure roll of +9 degrees must come back as +9, not -9.
+        var rolled = SourceAngles.FromQuaternion(SourceAngles.ToQuaternion(new SourceAngles(0, 0, 9)));
+        Assert.InRange(rolled.Pitch, -0.01f, 0.01f);
+        Assert.InRange(rolled.Yaw, -0.01f, 0.01f);
+        Assert.InRange(rolled.Roll, 8.99f, 9.01f);
         var forward = Vector3.Transform(Vector3.UnitX, SourceAngles.ToQuaternion(new SourceAngles(0, 90, 0)));
         Assert.InRange(forward.Length(), 0.999f, 1.001f);
         Assert.True(System.Math.Abs(forward.Y) > 0.9f);

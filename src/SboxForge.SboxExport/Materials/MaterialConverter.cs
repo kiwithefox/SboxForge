@@ -13,6 +13,8 @@ public sealed class MaterialConvertOptions
     public int SkyWidth { get; set; } = 1024;
     public int SkyHeight { get; set; } = 512;
     public int MaxTextureSize { get; set; } = 0;
+    /// <summary>Auto polish: derive a new normal-map texture from the colour texture for materials that have none.</summary>
+    public bool AutoPolish { get; set; }
 }
 
 public sealed class MaterialConversionResult
@@ -30,6 +32,8 @@ public sealed class MaterialConversionResult
     public bool AlphaTest { get; set; }
     public bool TwoSided { get; set; }
     public string Message { get; set; } = "";
+    /// <summary>True when auto polish generated the material's normal map from its colour texture.</summary>
+    public bool DerivedNormal { get; set; }
     public List<string> Textures { get; set; } = new();
     public List<string> Warnings { get; set; } = new();
     /// <summary>Generated texture PNG bytes keyed by semantic (color, normal, roughness, translucency, emission, metalness).</summary>
@@ -246,17 +250,27 @@ public sealed class MaterialConverter
     private MaterialConversionResult GeneratedStandIn(string id, string message)
     {
         string slug = Slug(id);
-        string colorRel = WritePng($"materials/sboxforge/generated/{slug}_color.png", ProceduralTexture.Create(id, 256));
+        var standInImage = ProceduralTexture.Create(id, 256);
+        string colorRel = WritePng($"materials/sboxforge/generated/{slug}_color.png", standInImage);
+        string? normalRel = null;
+        RgbaImage? normalImage = _options.AutoPolish ? DeriveNormalMap(standInImage) : null;
+        if (normalImage != null) normalRel = WritePng($"materials/sboxforge/generated/{slug}_normal.png", normalImage);
         string vmatRel = $"materials/sboxforge/generated/{slug}.vmat";
-        string text = VmatTranspiler.BuildComplexVmat(null, "sboxforge/generated/" + slug, colorRel, null, null, null, null, null, (1f, 1f, 1f, 1f), false, false, false, false, false, 1f);
+        string text = VmatTranspiler.BuildComplexVmat(null, "sboxforge/generated/" + slug, colorRel, normalRel, null, null, null, null, (1f, 1f, 1f, 1f), false, false, false, false, false, 1f);
         WriteText(vmatRel, text);
         var res = new MaterialConversionResult
         {
             SourceMaterial = id, VmatPath = vmatRel, Converted = true, Fallback = false, Generated = true, MissingContent = true, Shader = "generated", Message = message,
+            DerivedNormal = normalRel != null,
         };
         res.Warnings.Add(message);
         res.Textures.Add(colorRel);
         res.Images["color"] = File.ReadAllBytes(Path.Combine(_options.AddonRoot, colorRel));
+        if (normalRel != null)
+        {
+            res.Textures.Add(normalRel);
+            res.Images["normal"] = File.ReadAllBytes(Path.Combine(_options.AddonRoot, normalRel));
+        }
         _cache[id] = res;
         return res;
     }
@@ -382,6 +396,8 @@ public sealed class MaterialConverter
         if (baseImage == null && baseRef != null) baseImage = VmtLoader.TryLoadTexture(_vfs, baseRef);
         string? colorPath = null;
         byte[] colorBytes;
+        // Colour image that auto polish may turn into a derived normal map when the material has no bump map.
+        RgbaImage? detailSource = null;
         if (baseImage != null)
         {
             string blendRef = vmt.Get("$basetexture2") ?? "";
@@ -392,6 +408,7 @@ public sealed class MaterialConverter
                 if (image2 != null) finalColor = BlendImages(baseImage, image2);
                 else result.Warnings.Add($"Blend texture '{blendRef}' was not found; using the base texture only.");
             }
+            detailSource = finalColor;
             colorPath = WritePng($"materials/{id}_color.png", finalColor);
             colorBytes = File.ReadAllBytes(Path.Combine(_options.AddonRoot, colorPath));
             result.Textures.Add(colorPath);
@@ -403,6 +420,7 @@ public sealed class MaterialConverter
             // For a Patch whose include base is missing, the base material name is the best description of the surface.
             string standInName = !string.IsNullOrWhiteSpace(baseRef) ? baseRef! : (vmt.MissingInclude && vmt.MissingIncludePath.Length > 0 ? vmt.MissingIncludePath : id);
             var standIn = ProceduralTexture.Create(standInName, 256);
+            detailSource = standIn;
             colorPath = WritePng($"materials/{id}_color.png", standIn);
             colorBytes = File.ReadAllBytes(Path.Combine(_options.AddonRoot, colorPath));
             result.Textures.Add(colorPath);
@@ -438,6 +456,19 @@ public sealed class MaterialConverter
                 result.Images["normal"] = File.ReadAllBytes(Path.Combine(_options.AddonRoot, normalPath));
             }
             else result.Warnings.Add($"Normal map '{bumpRef}' was not found.");
+        }
+        // Auto polish: the material has a colour texture but no normal map, so derive a new one from its luminance.
+        // Unlit, water and refract shaders do not shade surface normals, so they are left alone.
+        if (normalPath == null && _options.AutoPolish && detailSource != null && !isUnlit && !isWater && !isRefract)
+        {
+            var derived = DeriveNormalMap(detailSource);
+            if (derived != null)
+            {
+                normalPath = WritePng($"materials/{id}_normal.png", derived);
+                result.Textures.Add(normalPath);
+                result.Images["normal"] = File.ReadAllBytes(Path.Combine(_options.AddonRoot, normalPath));
+                result.DerivedNormal = true;
+            }
         }
 
         string? roughnessPath = null;
@@ -522,6 +553,68 @@ public sealed class MaterialConverter
         _cache[id] = result;
         return result;
     }
+
+    public const int DerivedNormalMaxSize = 512;
+    private const float DerivedNormalStrength = 4f;
+
+    /// <summary>
+    /// Auto polish detail texture: derives a tangent-space normal map from the luminance of a colour texture (Sobel
+    /// gradient of a lightly blurred height field). The map uses the same green-up convention as the flipped Source
+    /// bump maps, so it plugs into the exported complex shader as TextureNormal.
+    /// </summary>
+    public static RgbaImage? DeriveNormalMap(RgbaImage? color, int maxSize = DerivedNormalMaxSize, float strength = DerivedNormalStrength)
+    {
+        if (color == null || color.Width < 2 || color.Height < 2) return null;
+        var src = maxSize > 0 && System.Math.Max(color.Width, color.Height) > maxSize ? color.Downscale(maxSize) : color;
+        int w = src.Width, h = src.Height;
+        var height = new float[w * h];
+        for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+        {
+            var c = src.Get(x, y);
+            height[y * w + x] = (0.2126f * c.R + 0.7152f * c.G + 0.0722f * c.B) / 255f;
+        }
+        // Light 3x3 box blur keeps single-pixel noise from turning into a grainy normal map.
+        var blurred = new float[w * h];
+        for (int y = 0; y < h; y++)
+        {
+            int y0 = y > 0 ? y - 1 : 0, y1 = y + 1 < h ? y + 1 : h - 1;
+            for (int x = 0; x < w; x++)
+            {
+                int x0 = x > 0 ? x - 1 : 0, x1 = x + 1 < w ? x + 1 : w - 1;
+                float sum = 0f;
+                for (int yy = y0; yy <= y1; yy++)
+                for (int xx = x0; xx <= x1; xx++) sum += height[yy * w + xx];
+                blurred[y * w + x] = sum / ((y1 - y0 + 1) * (x1 - x0 + 1));
+            }
+        }
+        var img = new RgbaImage(w, h);
+        for (int y = 0; y < h; y++)
+        {
+            int ym = y > 0 ? y - 1 : 0, yp = y + 1 < h ? y + 1 : h - 1;
+            for (int x = 0; x < w; x++)
+            {
+                int xm = x > 0 ? x - 1 : 0, xp = x + 1 < w ? x + 1 : w - 1;
+                float tl = blurred[ym * w + xm], tc = blurred[ym * w + x], tr = blurred[ym * w + xp];
+                float ml = blurred[y * w + xm], mr = blurred[y * w + xp];
+                float bl = blurred[yp * w + xm], bc = blurred[yp * w + x], br = blurred[yp * w + xp];
+                float gx = ((tr + 2f * mr + br) - (tl + 2f * ml + bl)) * 0.125f; // d(height)/dx
+                float gy = ((bl + 2f * bc + br) - (tl + 2f * tc + tr)) * 0.125f; // d(height)/d(row), rows run down
+                // Green-up tangent space: nx = -dh/dx, ny = +dh/d(row), nz = 1.
+                float nx = -gx * strength, ny = gy * strength;
+                float inv = 1f / MathF.Sqrt(nx * nx + ny * ny + 1f);
+                nx *= inv; ny *= inv;
+                int o = (y * w + x) * 4;
+                img.Pixels[o] = NormalByte(nx * 0.5f + 0.5f);
+                img.Pixels[o + 1] = NormalByte(ny * 0.5f + 0.5f);
+                img.Pixels[o + 2] = NormalByte(inv * 0.5f + 0.5f);
+                img.Pixels[o + 3] = 255;
+            }
+        }
+        return img;
+    }
+
+    private static byte NormalByte(float v) => (byte)System.Math.Clamp((int)System.Math.Round(v * 255f), 0, 255);
 
     private static bool HasAlphaVariation(RgbaImage image)
     {

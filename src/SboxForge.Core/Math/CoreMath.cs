@@ -35,7 +35,8 @@ public readonly record struct SourceAngles(float Pitch, float Yaw, float Roll)
                                Quaternion.CreateFromAxisAngle(Vector3.UnitY, pitch * (float)DMath.DegToRad);
         Quaternion qInv = Quaternion.Conjugate(qYawPitch);
         Vector3 localUp = Vector3.Transform(up, qInv);
-        float roll = MathF.Atan2(localUp.Y, localUp.Z) * (float)DMath.RadToDeg;
+        // qx(roll) turns +Z into (0, -sin roll, cos roll), so the roll angle is -atan2(Y, Z).
+        float roll = MathF.Atan2(-localUp.Y, localUp.Z) * (float)DMath.RadToDeg;
         return new SourceAngles(pitch, yaw, roll);
     }
 

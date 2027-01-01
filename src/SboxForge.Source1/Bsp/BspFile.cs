@@ -651,7 +651,7 @@ public sealed class BspFile
             int len = I32(data, o + 12);
             string fourcc = new string(new[] { (char)(id & 0xFF), (char)((id >> 8) & 0xFF), (char)((id >> 16) & 0xFF), (char)((id >> 24) & 0xFF) });
             GameLumps.Add(new BspGameLump { Id = id, FourCC = fourcc, Flags = flags, Version = ver, FileOffset = ofs, FileLength = len });
-            if (id == StaticPropParser.SprpFourCC)
+            if (id == StaticPropParser.SprpFourCC || id == StaticPropParser.LegacySprpFourCC)
             {
                 try
                 {

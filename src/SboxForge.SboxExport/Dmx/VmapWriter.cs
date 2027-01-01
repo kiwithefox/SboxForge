@@ -16,6 +16,82 @@ public static class VmapWriter
 {
     public const int FormatVersion = 29;
     public const string HeaderText = "<!-- dmx encoding binary 9 format vmap 29 -->";
+    /// <summary>Largest angle between two faces that auto polish blends into one smooth vertex normal.</summary>
+    public const float PolishSmoothingAngle = 60f;
+
+    /// <summary>
+    /// Auto polish normal smoothing. Every face corner averages the area-weighted normals of the faces around its
+    /// welded vertex whose geometric normal lies within <paramref name="smoothingAngle"/> of the corner's own face.
+    /// Flat faces keep their normal and edges sharper than the angle stay hard (box corners do not blend), so curved
+    /// brushwork and terrain shade smoothly without rounding off sharp architecture.
+    /// </summary>
+    /// <param name="positions">Welded vertex positions.</param>
+    /// <param name="faceCorners">Per face, the vertex index of each corner in winding order.</param>
+    /// <returns>Per face, the unit normal of each corner in the same order as <paramref name="faceCorners"/>.</returns>
+    public static Vector3[][] ComputeSmoothedNormals(IReadOnlyList<Vector3> positions, IReadOnlyList<int[]> faceCorners, float smoothingAngle = PolishSmoothingAngle)
+    {
+        int faceCount = faceCorners.Count;
+        var faceNormal = new Vector3[faceCount];
+        var faceWeight = new float[faceCount];
+        var result = new Vector3[faceCount][];
+        for (int f = 0; f < faceCount; f++)
+        {
+            var ids = faceCorners[f];
+            result[f] = new Vector3[ids.Length];
+            Vector3 n = Vector3.Zero;
+            int count = ids.Length;
+            for (int i = 0; i < count; i++)
+            {
+                Vector3 a = positions[ids[i]];
+                Vector3 b = positions[ids[(i + 1) % count]];
+                n.X += (a.Y - b.Y) * (a.Z + b.Z);
+                n.Y += (a.Z - b.Z) * (a.X + b.X);
+                n.Z += (a.X - b.X) * (a.Y + b.Y);
+            }
+            float len = n.Length();
+            faceWeight[f] = len > 1e-8f ? len : 1e-8f;
+            faceNormal[f] = len > 1e-12f ? n / len : Vector3.Zero;
+            for (int i = 0; i < count; i++) result[f][i] = faceNormal[f];
+        }
+
+        var vertexFaces = new Dictionary<int, List<int>>(positions.Count);
+        for (int f = 0; f < faceCount; f++)
+        {
+            var ids = faceCorners[f];
+            for (int k = 0; k < ids.Length; k++)
+            {
+                int v = ids[k];
+                if (!vertexFaces.TryGetValue(v, out var list)) { list = new List<int>(6); vertexFaces[v] = list; }
+                list.Add(f);
+            }
+        }
+
+        float cosLimit = MathF.Cos(smoothingAngle * (MathF.PI / 180f));
+        for (int f = 0; f < faceCount; f++)
+        {
+            Vector3 fn = faceNormal[f];
+            if (fn.LengthSquared() < 0.5f) continue;
+            var ids = faceCorners[f];
+            for (int k = 0; k < ids.Length; k++)
+            {
+                if (!vertexFaces.TryGetValue(ids[k], out var incident)) continue;
+                Vector3 sum = Vector3.Zero;
+                for (int i = 0; i < incident.Count; i++)
+                {
+                    int g = incident[i];
+                    Vector3 gn = faceNormal[g];
+                    if (g != f && Vector3.Dot(fn, gn) < cosLimit) continue;
+                    sum += gn * faceWeight[g];
+                }
+                float sumLen = sum.Length();
+                if (sumLen < 1e-8f) continue;
+                Vector3 smooth = sum / sumLen;
+                // A blend that points away from the face would light the polygon from behind; keep the face normal.
+                if (Vector3.Dot(smooth, fn) > 0f) result[f][k] = smooth;
+            }
+        }
+        return result;
+    }
 
     /// <summary>
     /// Writes the vmap. materialRemap maps source material ids to the VMAT paths that were actually written and
@@ -23,17 +99,17 @@ public static class VmapWriter
     /// are applied while writing, so the document itself is never changed by an export.
     /// </summary>
     public static void Save(MapDocument doc, string path, string? skyName = null, string? skyMaterial = null, List<string>? warnings = null,
-        IReadOnlyDictionary<string, string>? materialRemap = null, IReadOnlyDictionary<string, string>? modelRemap = null)
+        IReadOnlyDictionary<string, string>? materialRemap = null, IReadOnlyDictionary<string, string>? modelRemap = null, bool autoPolish = false)
     {
         string? dir = Path.GetDirectoryName(Path.GetFullPath(path));
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-        File.WriteAllBytes(path, Write(doc, skyName, skyMaterial, warnings, materialRemap, modelRemap));
+        File.WriteAllBytes(path, Write(doc, skyName, skyMaterial, warnings, materialRemap, modelRemap, autoPolish));
     }
 
     public static byte[] Write(MapDocument doc, string? skyName = null, string? skyMaterial = null, List<string>? warnings = null,
-        IReadOnlyDictionary<string, string>? materialRemap = null, IReadOnlyDictionary<string, string>? modelRemap = null)
+        IReadOnlyDictionary<string, string>? materialRemap = null, IReadOnlyDictionary<string, string>? modelRemap = null, bool autoPolish = false)
     {
-        var builder = new VmapBuilder(doc, skyName ?? "", skyMaterial ?? "", warnings ?? new List<string>(), materialRemap, modelRemap);
+        var builder = new VmapBuilder(doc, skyName ?? "", skyMaterial ?? "", warnings ?? new List<string>(), materialRemap, modelRemap, autoPolish);
         return new DmxDocument("vmap", FormatVersion, builder.Build()).ToBytes();
     }
 
@@ -92,15 +168,17 @@ public static class VmapWriter
         private readonly Dictionary<string, string> _modelMap = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, int> _unmappedClasses = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, int> _invisibleBrushClasses = new(StringComparer.OrdinalIgnoreCase);
+        private readonly bool _autoPolish;
         private int _nextNodeId = 2;
 
         public VmapBuilder(MapDocument doc, string skyName, string skyMaterial, List<string> warnings,
-            IReadOnlyDictionary<string, string>? materialRemap = null, IReadOnlyDictionary<string, string>? modelRemap = null)
+            IReadOnlyDictionary<string, string>? materialRemap = null, IReadOnlyDictionary<string, string>? modelRemap = null, bool autoPolish = false)
         {
             _doc = doc;
             _skyName = skyName;
             _skyMaterial = NormalizeMaterialPath(skyMaterial);
             _warnings = warnings;
+            _autoPolish = autoPolish;
             if (materialRemap != null)
             {
                 foreach (var kv in materialRemap)
@@ -663,6 +741,27 @@ public static class VmapWriter
             }
             if (faces.Count == 0) return null;
 
+            // Auto polish: blend the face normals of shallow creases into smooth vertex normals. Flat faces keep
+            // their own normal, and edges sharper than PolishSmoothingAngle stay hard (a 90 degree box corner is
+            // unchanged), so curved brushwork and terrain shade smoothly without rounding off sharp architecture.
+            if (_autoPolish)
+            {
+                var cornerVerts = new int[faces.Count][];
+                for (int f = 0; f < faces.Count; f++)
+                {
+                    var cornersOfFace = faces[f].Corners;
+                    var ids = new int[cornersOfFace.Length];
+                    for (int i = 0; i < ids.Length; i++) ids[i] = cornersOfFace[i].Vertex;
+                    cornerVerts[f] = ids;
+                }
+                var smoothed = ComputeSmoothedNormals(positions, cornerVerts);
+                for (int f = 0; f < faces.Count; f++)
+                {
+                    var cornersOfFace = faces[f].Corners;
+                    for (int i = 0; i < cornersOfFace.Length; i++) cornersOfFace[i].Normal = smoothed[f][i];
+                }
+            }
+
             // Keep only vertices that a surviving face uses.
             var compact = new int[positions.Count];
             Array.Fill(compact, -1);
@@ -704,7 +803,7 @@ public static class VmapWriter
             node.Add("precomputelightprobes", DmxValue.Bool(true));
             node.Add("renderToCubemaps", DmxValue.Bool(true));
             node.Add("disableShadows", DmxValue.Bool(false));
-            node.Add("smoothingAngle", DmxValue.Float(obj.Kind is MapObjectKind.Displacement or MapObjectKind.Mesh ? 45f : 0f));
+            node.Add("smoothingAngle", DmxValue.Float(_autoPolish ? PolishSmoothingAngle : obj.Kind is MapObjectKind.Displacement or MapObjectKind.Mesh ? 45f : 0f));
             node.Add("tintColor", DmxValue.Color(255, 255, 255, 255));
             node.Add("physicsType", DmxValue.String(physicsNone ? "none" : "default"));
             node.Add("meshData", DmxValue.Element(meshData));

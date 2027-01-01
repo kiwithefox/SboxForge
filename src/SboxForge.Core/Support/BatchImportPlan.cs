@@ -24,6 +24,8 @@ public sealed class BatchImportPlan
     public bool Recursive { get; set; }
     public bool Merged { get; set; }
     public bool AutoSteam { get; set; } = true;
+    /// <summary>Auto polish: smooth mesh normals and derive new normal-map textures (on unless --no-polish).</summary>
+    public bool Polish { get; set; } = true;
     public bool Clips { get; set; }
     public bool ImportProps { get; set; } = true;
     public bool ImportDisplacements { get; set; } = true;
@@ -108,6 +110,8 @@ public sealed class BatchImportPlan
                     case "--no-brush-entities": plan.ImportBrushEntities = false; break;
                     case "--no-lights": plan.ImportLights = false; break;
                     case "--no-steam": plan.AutoSteam = false; break;
+                    case "--polish": plan.Polish = true; break;
+                    case "--no-polish": plan.Polish = false; break;
                     case "--recursive": plan.Recursive = true; break;
                     default:
                         plan.Errors.Add($"Unknown option '{token}'.");

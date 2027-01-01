@@ -167,6 +167,7 @@ public static class BatchJobs
                 OutputDirectory = plan.OutputDirectory,
                 AddonIdent = ident,
                 FlipNormalMapY = settings.FlipNormalMapY,
+                AutoPolish = plan.Polish,
             };
             lastStage = null;
             var export = new SboxExporter().Export(result.Document, importer.Vfs, options, report, importer.Mappings, new SyncProgress<ExportProgress>(p =>
@@ -174,6 +175,7 @@ public static class BatchJobs
                 if (p.Stage != lastStage) { lastStage = p.Stage; Console.WriteLine("[export] " + p.Stage); }
             }));
             Console.WriteLine($"[export] {export.Files.Count} files, {export.ConvertedMaterialCount} converted materials ({export.GeneratedMaterialCount} generated stand-ins), {export.FallbackMaterialCount} fallback, {export.ConvertedModels.Count} models");
+            Console.WriteLine($"[export] auto polish {(plan.Polish ? "on" : "off")}: smoothed mesh normals, {export.DerivedNormalCount} new normal-map texture(s)");
             int missingContentMaterials = export.Materials.Count(m => m.MissingContent);
             if (missingContentMaterials > 0 || export.MissingModels.Count > 0)
                 Console.WriteLine($"[export] missing content: {missingContentMaterials} material(s) and {export.MissingModels.Count} model(s) use stand-ins or placeholders because their Source files are not installed. To get the original look, install the game that owns them (for example Counter-Strike: Source or Half-Life 2) or pass its folder with --vpk <gameDir>, then export again. See sboxforge_export_report.json.");
@@ -240,6 +242,7 @@ public static class BatchJobs
         Console.Error.WriteLine("  --vpk <gameDir>     Game / mod folder to discover VPK archives from (repeatable)");
         Console.Error.WriteLine("  --clips / --no-props / --no-displacements / --no-brush-entities / --no-lights");
         Console.Error.WriteLine("  --no-steam          Skip installed Steam content");
+        Console.Error.WriteLine("  --no-polish         Turn off auto polish (smooth mesh normals and new normal-map textures)");
         Console.Error.WriteLine($"  With more than one map and --out, a summary is also written to <out>\\{BatchImportPlan.SummaryFileName}.");
     }
 }

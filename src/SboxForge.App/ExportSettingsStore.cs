@@ -26,6 +26,7 @@ public sealed class ExportSettingsStore
         public int SkyWidth { get; set; } = 1024;
         public int SkyHeight { get; set; } = 512;
         public int MaxTextureSize { get; set; }
+        public bool AutoPolish { get; set; } = true;
 
         public static ExportPreset FromOptions(ExportOptions o) => new()
         {
@@ -42,6 +43,7 @@ public sealed class ExportSettingsStore
             SkyWidth = o.SkyWidth,
             SkyHeight = o.SkyHeight,
             MaxTextureSize = o.MaxTextureSize,
+            AutoPolish = o.AutoPolish,
         };
 
         /// <summary>Copies the preset into live export options. The addon ident is optional (new maps keep their own name).</summary>
@@ -60,6 +62,7 @@ public sealed class ExportSettingsStore
             o.SkyWidth = SkyWidth > 0 ? SkyWidth : 1024;
             o.SkyHeight = SkyHeight > 0 ? SkyHeight : 512;
             o.MaxTextureSize = Math.Max(0, MaxTextureSize);
+            o.AutoPolish = AutoPolish;
         }
     }
 
