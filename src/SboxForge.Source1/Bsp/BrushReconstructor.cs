@@ -161,16 +161,15 @@ public static class BrushReconstructor
                 status = BrushBuildStatus.AllNoDraw;
                 return null;
             }
-            // Only drop nodraw faces when four or more visible faces remain. A door or wall that is mostly nodraw
-            // (two textured faces on a box, for example) would otherwise lose its solid shape and disappear.
-            if (visible >= 4)
-            {
-                var kept = new List<MeshPolygon>(visible);
-                for (int i = 0; i < polygons.Count; i++) if (!noDrawFlags[i]) kept.Add(polygons[i]);
-                polygons = kept;
-            }
+            // Nodraw faces are invisible in Source whatever their number: drop every one of them. A ceiling slab or
+            // door that keeps a few nodraw sides would show those sides as grey tool surfaces in s&box.
+            var kept = new List<MeshPolygon>(visible);
+            for (int i = 0; i < polygons.Count; i++) if (!noDrawFlags[i]) kept.Add(polygons[i]);
+            polygons = kept;
         }
-        if (polygons.Count < 4) return null;
+        // Only hidden faces were removed from a closed brush; the remaining visible faces still form the surface.
+        // Three faces on a ceiling slab are as valid as six on a box, so the count check only rejects degenerate output.
+        if (polygons.Count < 1) return null;
         var mesh = HalfEdgeMesh.FromPolygons($"brush_{brushIndex}", polygons, 0.02);
         if (mesh.IsEmpty) return null;
         status = BrushBuildStatus.Ok;

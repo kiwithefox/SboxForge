@@ -631,14 +631,30 @@ public class ImportExportTests
             string vmat = File.ReadAllText(Path.Combine(addonRoot, "materials", "terrain", "blend.vmat"));
             Assert.Contains("shader \"shaders/complex.shader\"", vmat);
             Assert.Contains("TextureColor \"materials/terrain/blend_color.png\"", vmat);
-            // The blended texture must contain both source colors.
+            // No measured vertex alpha means the map shows the base texture only: no invented gradient.
             var pngBytes = File.ReadAllBytes(Path.Combine(addonRoot, "materials", "terrain", "blend_color.png"));
-            Assert.Equal(8, pngBytes.Length > 0 ? 8 : 0);
             var blended = ConvertPng(pngBytes);
             var top = blended.Get(4, 0);
             var bottom = blended.Get(4, 7);
-            Assert.True(top.R > top.B, $"top should lean red: {top.R},{top.B}");
-            Assert.True(bottom.B > bottom.R, $"bottom should lean blue: {bottom.R},{bottom.B}");
+            Assert.True(top.R > 180 && top.B < 60, $"base texture only: {top.R},{top.B}");
+            Assert.True(bottom.R > 180 && bottom.B < 60, $"no top-to-bottom fade: {bottom.R},{bottom.B}");
+
+            // A measured blend share mixes the second texture in as organic patches next to the first one.
+            File.WriteAllText(Path.Combine(src, "materials", "terrain", "blend_mix.vmt"), "WorldVertexTransition\n{\n\t\"$basetexture\" \"terrain/a\"\n\t\"$basetexture2\" \"terrain/b\"\n}\n");
+            var mixOptions = new MaterialConvertOptions { AddonRoot = addonRoot };
+            mixOptions.WvtBlendWeights["terrain/blend_mix"] = 0.5f;
+            var mix = new MaterialConverter(vfs, mixOptions).Convert("terrain/blend_mix");
+            Assert.True(mix.Converted);
+            var mixed = ConvertPng(File.ReadAllBytes(Path.Combine(addonRoot, "materials", "terrain", "blend_mix_color.png")));
+            int reds = 0, blues = 0;
+            for (int y = 0; y < mixed.Height; y++)
+            for (int x = 0; x < mixed.Width; x++)
+            {
+                var c = mixed.Get(x, y);
+                if (c.R > c.B) reds++; else blues++;
+            }
+            Assert.True(reds > 0, $"base texture must stay visible: reds={reds}");
+            Assert.True(blues > 0, $"second texture must be mixed in: blues={blues}");
 
             var tool = converter.Convert("tools/toolsplayerclip");
             Assert.True(tool.Converted);
@@ -657,6 +673,50 @@ public class ImportExportTests
             Assert.True(File.Exists(Path.Combine(addonRoot, empty.VmatPath)));
         }
         finally { TestEnv.TryDelete(dir); }
+    }
+
+    [Fact]
+    public void MaterialConverter_BlendImages_MixesWithASeamlessMaskNotAGradient()
+    {
+        var a = RgbaImage.Solid(64, 64, 200, 30, 30);
+        var b = RgbaImage.Solid(64, 64, 30, 30, 200);
+        // Weight 0 and 1 keep one texture untouched.
+        Assert.Equal(30, MaterialConverter.BlendImages(a, b, 0f, "terrain/x").Get(5, 5).B);
+        Assert.Equal(30, MaterialConverter.BlendImages(a, b, 1f, "terrain/x").Get(5, 5).R);
+
+        var mix = MaterialConverter.BlendImages(a, b, 0.5f, "terrain/x");
+        Assert.Equal(64, mix.Width);
+        Assert.Equal(64, mix.Height);
+        int blended = 0;
+        for (int y = 0; y < 64; y++)
+        for (int x = 0; x < 64; x++) if (mix.Get(x, y).B > mix.Get(x, y).R) blended++;
+        Assert.InRange(blended / (64.0 * 64.0), 0.25, 0.75);
+
+        // No top-to-bottom fade: the top rows and the bottom rows hold about the same share of each texture.
+        int topBlended = 0, bottomBlended = 0;
+        for (int y = 0; y < 8; y++)
+        for (int x = 0; x < 64; x++)
+        {
+            if (mix.Get(x, y).B > mix.Get(x, y).R) topBlended++;
+            if (mix.Get(x, 63 - y).B > mix.Get(x, 63 - y).R) bottomBlended++;
+        }
+        Assert.True(System.Math.Abs(topBlended - bottomBlended) < 80, $"top={topBlended} bottom={bottomBlended}");
+
+        // The mask repeats, so opposite edges continue each other like neighbouring columns inside the picture.
+        int interiorGap = 0, seamGap = 0;
+        for (int y = 0; y < 64; y++)
+        {
+            interiorGap += System.Math.Abs(mix.Get(0, y).R - mix.Get(1, y).R);
+            seamGap += System.Math.Abs(mix.Get(0, y).R - mix.Get(63, y).R);
+        }
+        Assert.True(seamGap <= 2 * interiorGap + 64, $"seam={seamGap} interior={interiorGap}");
+
+        // Different materials get different patterns.
+        var other = MaterialConverter.BlendImages(a, b, 0.5f, "terrain/y");
+        int differing = 0;
+        for (int y = 0; y < 64; y++)
+        for (int x = 0; x < 64; x++) if (other.Get(x, y).R != mix.Get(x, y).R) differing++;
+        Assert.True(differing > 0, "the mask depends on the material name");
     }
 
     [Fact]
@@ -832,11 +892,29 @@ public class ImportExportTests
             File.WriteAllText(Path.Combine(src, "materials", "models", "props_equipment", "gas_pump.vmt"), vmt);
             File.WriteAllText(Path.Combine(src, "materials", "models", "other", "gas_pump.vmt"), vmt);
             File.WriteAllText(Path.Combine(src, "materials", "models", "props_equipment", "sign.vmt"), vmt);
+            // Short names whose VMT lives under another game folder (gazebo, light_orange, plaster).
+            Directory.CreateDirectory(Path.Combine(src, "materials", "models", "cs_havana"));
+            Directory.CreateDirectory(Path.Combine(src, "materials", "models", "props_misc"));
+            Directory.CreateDirectory(Path.Combine(src, "materials", "models", "cs_italy"));
+            Directory.CreateDirectory(Path.Combine(src, "materials", "models", "highrise"));
+            File.WriteAllText(Path.Combine(src, "materials", "models", "cs_havana", "gazebo.vmt"), vmt);
+            File.WriteAllText(Path.Combine(src, "materials", "models", "props_misc", "gazebo.vmt"), vmt);
+            File.WriteAllText(Path.Combine(src, "materials", "models", "cs_italy", "light_orange.vmt"), vmt);
+            File.WriteAllText(Path.Combine(src, "materials", "models", "highrise", "light_orange.vmt"), vmt);
+            File.WriteAllText(Path.Combine(src, "materials", "models", "cs_italy", "plaster.vmt"), vmt);
             vfs.AddLooseDirectory(src, "Test Source");
 
             // A short name in the MDL resolves to the VMT beside the model, not to a same-named one elsewhere.
             Assert.Equal("models/props_equipment/gas_pump", SboxExporter.ResolveModelMaterialId(vfs, "models/props_equipment/gas_pump.mdl", "gas_pump"));
             Assert.Equal("models/props_equipment/sign", SboxExporter.ResolveModelMaterialId(vfs, "models\\props_equipment\\gas_pump.mdl", "sign.vmt"));
+
+            // Short names whose VMT lives under another game folder resolve by the folders they share with the model
+            // (gazebo.mdl under props/cs_havana uses models/cs_havana/gazebo.vmt, not the props_misc one).
+            Assert.Equal("models/cs_havana/gazebo", SboxExporter.ResolveModelMaterialId(vfs, "models/props/cs_havana/gazebo.mdl", "gazebo"));
+            Assert.Equal("models/cs_italy/light_orange", SboxExporter.ResolveModelMaterialId(vfs, "models/props/cs_italy/it_lantern1.mdl", "light_orange"));
+            Assert.Equal("models/cs_italy/plaster", SboxExporter.ResolveModelMaterialId(vfs, "models/props/cs_italy/it_wndx1.mdl", "plaster"));
+            // A material name that exists nowhere stays unchanged; the model name is not used as a guess.
+            Assert.Equal("unknown_texture", SboxExporter.ResolveModelMaterialId(vfs, "models/props/cs_italy/it_wndx1.mdl", "unknown_texture"));
             // Names that already resolve, or that have no VMT anywhere, stay unchanged.
             Assert.Equal("models/props_equipment/sign", SboxExporter.ResolveModelMaterialId(vfs, "models/props_equipment/gas_pump.mdl", "materials/models/props_equipment/sign.vmt"));
             Assert.Equal("missing_thing", SboxExporter.ResolveModelMaterialId(vfs, "models/props_equipment/gas_pump.mdl", "missing_thing"));

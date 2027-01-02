@@ -160,7 +160,7 @@ public sealed class SboxExporter
         var materialOptions = new MaterialConvertOptions
         {
             AddonRoot = assetsRoot, FlipNormalMapY = options.FlipNormalMapY, SkyWidth = options.SkyWidth, SkyHeight = options.SkyHeight, MaxTextureSize = options.MaxTextureSize,
-            AutoPolish = options.AutoPolish,
+            AutoPolish = options.AutoPolish, WvtBlendWeights = MeasureBlendWeights(document),
         };
         var converter = new MaterialConverter(vfs, materialOptions);
         converter.EnsureFallback();
@@ -397,12 +397,54 @@ public sealed class SboxExporter
     {
         string id = VmtLoader.NormalizeMaterialId(materialId ?? "");
         if (id.Length == 0 || vfs.Exists("materials/" + id + ".vmt")) return id;
-        string model = (modelPath ?? "").Replace('\\', '/').Trim().TrimStart('/').ToLowerInvariant();
-        if (model.StartsWith("models/", StringComparison.Ordinal)) model = model["models/".Length..];
+        string rawModel = (modelPath ?? "").Replace('\\', '/').Trim().TrimStart('/').ToLowerInvariant();
+        string model = rawModel.StartsWith("models/", StringComparison.Ordinal) ? rawModel["models/".Length..] : rawModel;
         int slash = model.LastIndexOf('/');
-        if (slash <= 0) return id;
-        string besideModel = "models/" + model[..(slash + 1)] + id;
-        return vfs.Exists("materials/" + besideModel + ".vmt") ? besideModel : id;
+        if (slash > 0)
+        {
+            string besideModel = "models/" + model[..(slash + 1)] + id;
+            if (vfs.Exists("materials/" + besideModel + ".vmt")) return besideModel;
+        }
+        // Short names such as "gazebo" or "light_orange" have their VMT under another game folder in materials/
+        // (models/cs_havana/gazebo.vmt). Search the VFS for the name, preferring the file whose folders match the
+        // model path.
+        string? repaired = VfsNameRepair.For(vfs).RepairVmt(id, rawModel);
+        return repaired ?? id;
+    }
+
+    /// <summary>
+    /// Measures how much of each WorldVertexTransition material really shows its second texture: the mean alpha of
+    /// the displacement vertices. Source paints the blend weight into that alpha, so the share tells the converter how
+    /// to mix the two textures (0 = base only, 1 = second texture only).
+    /// </summary>
+    private static Dictionary<string, float> MeasureBlendWeights(MapDocument doc)
+    {
+        var sums = new Dictionary<string, (double Sum, long Count)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var o in doc.Objects)
+        {
+            if (o.Kind != MapObjectKind.Displacement || o.Mesh.IsEmpty) continue;
+            string id = VmtLoader.NormalizeMaterialId(o.SourceMaterial ?? "");
+            if (id.Length == 0) continue;
+            double sum = 0;
+            long n = 0;
+            foreach (var he in o.Mesh.HalfEdges)
+            {
+                if (he.Face < 0) continue;
+                float a = he.Color.W;
+                if (!float.IsFinite(a)) continue;
+                sum += System.Math.Clamp(a, 0f, 1f);
+                n++;
+            }
+            if (n == 0) continue;
+            sums.TryGetValue(id, out var cur);
+            sums[id] = (cur.Sum + sum, cur.Count + n);
+        }
+        var result = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in sums)
+        {
+            if (kv.Value.Count > 0) result[kv.Key] = (float)(kv.Value.Sum / kv.Value.Count);
+        }
+        return result;
     }
 
     private static HashSet<string> CollectSourceMaterials(MapDocument doc)

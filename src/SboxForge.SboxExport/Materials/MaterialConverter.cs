@@ -15,6 +15,9 @@ public sealed class MaterialConvertOptions
     public int MaxTextureSize { get; set; } = 0;
     /// <summary>Auto polish: derive a new normal-map texture from the colour texture for materials that have none.</summary>
     public bool AutoPolish { get; set; }
+    /// <summary>Measured Source vertex alpha (0..1) per WorldVertexTransition material: the share of the surface that
+    /// shows the second texture. Materials that are not listed use 0 (base texture only).</summary>
+    public Dictionary<string, float> WvtBlendWeights { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
 public sealed class MaterialConversionResult
@@ -417,7 +420,14 @@ public sealed class MaterialConverter
             if (shader == "worldvertextransition" && !string.IsNullOrWhiteSpace(blendRef))
             {
                 var image2 = VmtLoader.TryLoadTexture(_vfs, blendRef);
-                if (image2 != null) finalColor = BlendImages(baseImage, image2);
+                if (image2 != null)
+                {
+                    // The Source material blends two tiled textures with the mesh vertex alpha, which the s&box
+                    // standard shader cannot read. Mix both pictures into one texture with a seamless mask, covering
+                    // the share of the second texture that the map's vertex alpha really uses.
+                    float weight = _options.WvtBlendWeights.TryGetValue(id, out float measured) ? measured : 0f;
+                    finalColor = BlendImages(baseImage, image2, weight, id);
+                }
                 else result.Warnings.Add($"Blend texture '{blendRef}' was not found; using the base texture only.");
             }
             detailSource = finalColor;
@@ -642,21 +652,77 @@ public sealed class MaterialConverter
         return false;
     }
 
-    public static RgbaImage BlendImages(RgbaImage a, RgbaImage b)
+    /// <summary>
+    /// Terrain blend for WorldVertexTransition materials. Source blends two tiled textures per vertex with a painted
+    /// alpha mask that the s&amp;box standard shader cannot read, so the two pictures are mixed into one texture with a
+    /// seamless organic mask. <paramref name="weight"/> is the measured share of the second texture (0 = base
+    /// texture only, 1 = second texture only). The mask repeats at the texture edges, so the result tiles without the
+    /// horizontal bands a top-to-bottom fade produces.
+    /// </summary>
+    public static RgbaImage BlendImages(RgbaImage a, RgbaImage b, float weight = 0f, string seed = "")
     {
+        weight = System.Math.Clamp(float.IsFinite(weight) ? weight : 0f, 0f, 1f);
+        if (weight <= 0.005f) return a;
+        if (weight >= 0.995f) return b;
         int w = System.Math.Max(a.Width, b.Width), h = System.Math.Max(a.Height, b.Height);
+        // Seamless cloud mask: four octaves of value noise on lattices that wrap at the image edge.
+        var mask = new float[w * h];
+        uint state = 2166136261u;
+        foreach (char ch in seed ?? "") { state ^= char.ToLowerInvariant(ch); state *= 16777619u; }
+        if (state == 0) state = 1;
+        float amplitude = 1f;
+        for (int octave = 0, cells = 4; octave < 4; octave++, cells *= 2, amplitude *= 0.55f)
+        {
+            int g = cells;
+            var lattice = new float[g * g];
+            for (int i = 0; i < lattice.Length; i++)
+            {
+                state ^= state << 13; state ^= state >> 17; state ^= state << 5;
+                lattice[i] = (state & 0xFFFF) / 65535f;
+            }
+            for (int y = 0; y < h; y++)
+            {
+                float fy = (float)y / h * g;
+                int y0 = (int)fy;
+                float ty = fy - y0;
+                ty = ty * ty * (3f - 2f * ty);
+                int y1 = (y0 + 1) % g;
+                y0 %= g;
+                for (int x = 0; x < w; x++)
+                {
+                    float fx = (float)x / w * g;
+                    int x0 = (int)fx;
+                    float tx = fx - x0;
+                    tx = tx * tx * (3f - 2f * tx);
+                    int x1 = (x0 + 1) % g;
+                    x0 %= g;
+                    float v00 = lattice[y0 * g + x0], v10 = lattice[y0 * g + x1], v01 = lattice[y1 * g + x0], v11 = lattice[y1 * g + x1];
+                    float top = v00 + (v10 - v00) * tx, bottom = v01 + (v11 - v01) * tx;
+                    mask[y * w + x] += amplitude * (top + (bottom - top) * ty);
+                }
+            }
+        }
+        // Cut the cloud field at the quantile that leaves roughly <paramref name="weight"/> of the picture blended,
+        // with a soft edge so the patches do not look cut out.
+        var sorted = (float[])mask.Clone();
+        Array.Sort(sorted);
+        int q = System.Math.Clamp((int)System.Math.Round((1f - weight) * (sorted.Length - 1)), 0, sorted.Length - 1);
+        float cut = sorted[q];
+        double mean = 0;
+        for (int i = 0; i < sorted.Length; i++) mean += sorted[i];
+        mean /= sorted.Length;
+        double variance = 0;
+        for (int i = 0; i < sorted.Length; i++) variance += (sorted[i] - mean) * (sorted[i] - mean);
+        variance /= sorted.Length;
+        float soft = System.MathF.Max(0.02f, (float)System.Math.Sqrt(variance) * 0.45f);
         var result = new RgbaImage(w, h);
         for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++)
         {
             var c1 = a.Get(x * a.Width / w, y * a.Height / h);
             var c2 = b.Get(x * b.Width / w, y * b.Height / h);
-            // Deterministic terrain-style blend pattern based on a low-frequency hash plus slope gradient.
-            // Top rows lean to texture A (base), bottom rows lean to texture B (blend), with a mild hash breakup.
-            float t = (float)(y + 0.5) / h;
-            int cell = ((x / 32) * 73856093) ^ ((y / 32) * 19349663);
-            float noise = ((cell * 83492791) & 0xFFFF) / 65535f * 0.2f;
-            float k = System.Math.Clamp(0.05f + t * 0.9f + noise, 0f, 1f);
+            float t = System.Math.Clamp((mask[y * w + x] - (cut - soft)) / (2f * soft), 0f, 1f);
+            float k = t * t * (3f - 2f * t);
             int o = (y * w + x) * 4;
             result.Pixels[o] = (byte)System.Math.Clamp((int)System.Math.Round(c1.R * (1 - k) + c2.R * k), 0, 255);
             result.Pixels[o + 1] = (byte)System.Math.Clamp((int)System.Math.Round(c1.G * (1 - k) + c2.G * k), 0, 255);

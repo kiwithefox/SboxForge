@@ -183,6 +183,13 @@ public sealed class BspImporter
             return res;
         }
 
+        // ---------------------------------------------------------------- Entity + skybox room
+        // The 3D skybox copy lives in a sealed toolsskybox room around sky_camera. Source hides that room behind the
+        // skipped skybox faces; s&box draws what is inside, so helper solids in the room (walls, the day/night sky
+        // backdrop brush, a scaled-down skybox copy) are left out of the map.
+        var skyboxRoom = FindSkyboxRoom(bsp);
+        int skyboxSolids = 0;
+
         // ---------------------------------------------------------------- Entities
         Report(progress, "Importing entities", 0, System.Math.Max(1, bsp.Entities.Count), "");
         var brushEntityByModel = new Dictionary<int, MapEntity>();
@@ -300,6 +307,11 @@ public sealed class BspImporter
                         report.Warn($"Brush entity '{ent.ClassName}' (model *{modelIndex}) brush {bi} could not be reconstructed.");
                         continue;
                     }
+                    if (skyboxRoom is { } entRoom && MeshInsideRoom(mesh, origin, entRoom))
+                    {
+                        skyboxSolids++;
+                        continue;
+                    }
                     if (isTrigger) SetAllMaterials(mesh, mapper("tools/toolstrigger"));
                     if (scaleChanged) mesh.ScalePositions(DVector3.Zero, new DVector3(scale, scale, scale));
                     Vector3 scaledOrigin = scaleChanged ? origin * (float)scale : origin;
@@ -324,8 +336,7 @@ public sealed class BspImporter
                 }
                 // No visible solid was built: the entity is an invisible helper (all-nodraw or toolsinvisible brushes).
                 // The exporter reports these instead of dropping them without a trace.
-                if (builtObjects == 0) ent.Tags["brush_geometry"] = "invisible";
-                doneModels++;
+                if (builtObjects == 0) ent.Tags["brush_geometry"] = "invisible";                doneModels++;
                 Report(progress, "Building brush entities", doneModels, System.Math.Max(1, brushEntityByModel.Count), ent.ClassName);
             }
             if (nodrawOnlySolids > 0) report.Info($"Skipped {nodrawOnlySolids} invisible (all-nodraw) brush entity solid(s).");
@@ -333,9 +344,9 @@ public sealed class BspImporter
 
         // ---------------------------------------------------------------- World geometry
         if (settings.GeometryMode == GeometryImportMode.MergedRenderMeshes)
-            ImportMergedRenderMesh(bsp, doc, settings, report, mapper, scale, progress, ct);
+            skyboxSolids += ImportMergedRenderMesh(bsp, doc, settings, report, mapper, scale, skyboxRoom, progress, ct);
         if (settings.GeometryMode == GeometryImportMode.EditableConvexSolids || doc.Objects.Count == 0)
-            ImportEditableBrushes(bsp, doc, settings, report, mapper, worldBrushIndices, ownedByOtherModels, scale, progress, ct);
+            skyboxSolids += ImportEditableBrushes(bsp, doc, settings, report, mapper, worldBrushIndices, ownedByOtherModels, scale, skyboxRoom, progress, ct);
 
         // ---------------------------------------------------------------- Displacements
         if (settings.ImportDisplacements)
@@ -348,6 +359,11 @@ public sealed class BspImporter
                 var face = bsp.Faces[fi];
                 if (face.DispInfo < 0) continue;
                 done++;
+                if (skyboxRoom is { } dispRoom && DisplacementInsideRoom(bsp, face, dispRoom))
+                {
+                    skyboxSolids++;
+                    continue;
+                }
                 var built = DisplacementBuilder.Build(bsp, fi, mapper, scale);
                 if (built.Mesh == null || built.Mesh.IsEmpty)
                 {
@@ -415,6 +431,7 @@ public sealed class BspImporter
         }
 
         report.ImportedObjectCount = doc.Objects.Count;
+        if (skyboxSolids > 0) report.Info($"Skipped {skyboxSolids} 3D skybox helper solid(s) inside the sky camera room.");
         long tris = 0;
         foreach (var o in doc.Objects)
         {
@@ -431,6 +448,103 @@ public sealed class BspImporter
         doc.LastReport = report;
         Report(progress, "Done", 1, 1, "");
         return result;
+    }
+
+    /// <summary>Axis-aligned box (Source map units) that holds the sealed 3D skybox room around sky_camera.</summary>
+    private readonly record struct SkyboxRoom(DVector3 Min, DVector3 Max)
+    {
+        public bool Contains(DVector3 p, double pad) =>
+            p.X >= Min.X - pad && p.X <= Max.X + pad && p.Y >= Min.Y - pad && p.Y <= Max.Y + pad && p.Z >= Min.Z - pad && p.Z <= Max.Z + pad;
+    }
+
+    /// <summary>How far a helper solid may stick out of the room (the room walls are one unit thick).</summary>
+    private const double SkyboxRoomPad = 1.5;
+    private const double SkyboxRoomSearchRadius = 2048.0;
+
+    /// <summary>
+    /// Finds the 3D skybox room: the box formed by the world toolsskybox faces (floor, ceiling, walls) that enclose
+    /// sky_camera. Toolsskybox faces farther from the camera are real sky ceilings or outer sky walls and do not count.
+    /// Returns null when the map has no sky_camera or no such room.
+    /// </summary>
+    private static SkyboxRoom? FindSkyboxRoom(BspFile bsp)
+    {
+        var skyCam = bsp.Entities.FirstOrDefault(e => e.ClassName.Equals("sky_camera", StringComparison.OrdinalIgnoreCase));
+        if (skyCam == null) return null;
+        var o = MapEntity.ParseFloats(skyCam.Get("origin") ?? "");
+        if (o.Length < 3 || !float.IsFinite(o[0]) || !float.IsFinite(o[1]) || !float.IsFinite(o[2])) return null;
+        var cam = new DVector3(o[0], o[1], o[2]);
+        double r2 = SkyboxRoomSearchRadius * SkyboxRoomSearchRadius;
+        DVector3 min = new(double.MaxValue, double.MaxValue, double.MaxValue), max = new(double.MinValue, double.MinValue, double.MinValue);
+        int faces = 0;
+        foreach (int fi in GetWorldFaceIndices(bsp))
+        {
+            var face = bsp.Faces[fi];
+            if (face.DispInfo >= 0) continue;
+            string m = bsp.GetFaceMaterialName(face);
+            if (!m.Contains("toolsskybox", StringComparison.OrdinalIgnoreCase)) continue;
+            var idx = bsp.GetFaceVertexIndices(face, false);
+            if (idx.Count < 3) continue;
+            bool near = true;
+            foreach (int vi in idx)
+            {
+                var p = bsp.Vertices[vi];
+                if ((p - cam).LengthSquared > r2) { near = false; break; }
+            }
+            if (!near) continue;
+            faces++;
+            foreach (int vi in idx)
+            {
+                var p = bsp.Vertices[vi];
+                min = new DVector3(System.Math.Min(min.X, p.X), System.Math.Min(min.Y, p.Y), System.Math.Min(min.Z, p.Z));
+                max = new DVector3(System.Math.Max(max.X, p.X), System.Math.Max(max.Y, p.Y), System.Math.Max(max.Z, p.Z));
+            }
+        }
+        // A room needs at least a floor and a ceiling (plus walls) around the camera.
+        if (faces < 4) return null;
+        var room = new SkyboxRoom(min, max);
+        return room.Contains(cam, SkyboxRoomSearchRadius) ? room : null;
+    }
+
+    /// <summary>True when every vertex of the mesh (shifted by <paramref name="origin"/>) is inside the skybox room.</summary>
+    private static bool MeshInsideRoom(HalfEdgeMesh mesh, Vector3 origin, SkyboxRoom room)
+    {
+        if (mesh.IsEmpty) return false;
+        foreach (var v in mesh.Vertices)
+        {
+            var p = v.Position;
+            if (!room.Contains(new DVector3(p.X + origin.X, p.Y + origin.Y, p.Z + origin.Z), SkyboxRoomPad)) return false;
+        }
+        return true;
+    }
+
+    /// <summary>True when every displaced grid vertex of the face is inside the skybox room.</summary>
+    private static bool DisplacementInsideRoom(BspFile bsp, BspFace face, SkyboxRoom room)
+    {
+        if (face.DispInfo < 0 || face.DispInfo >= bsp.DispInfos.Count) return false;
+        var info = bsp.DispInfos[face.DispInfo];
+        int size = (1 << System.Math.Clamp(info.Power, 2, 4)) + 1;
+        int count = size * size;
+        if (info.DispVertStart < 0 || (long)info.DispVertStart + count > bsp.DispVerts.Count) return false;
+        var corners = bsp.GetFaceVertexIndices(face, false);
+        if (corners.Count != 4) return false;
+        var pts = corners.Select(i => bsp.Vertices[i]).ToList();
+        int best = 0;
+        double bestDist = double.MaxValue;
+        for (int i = 0; i < 4; i++) { double d = (pts[i] - info.StartPosition).LengthSquared; if (d < bestDist) { bestDist = d; best = i; } }
+        var c = new DVector3[4];
+        for (int i = 0; i < 4; i++) c[i] = pts[(best + i) % 4];
+        for (int row = 0; row < size; row++)
+        for (int col = 0; col < size; col++)
+        {
+            double u = (double)row / (size - 1), v = (double)col / (size - 1);
+            var flat = DVector3.Lerp(DVector3.Lerp(c[0], c[1], u), DVector3.Lerp(c[3], c[2], u), v);
+            var dv = bsp.DispVerts[info.DispVertStart + row * size + col];
+            var disp = DVector3.From(dv.Vec);
+            if (!disp.IsFinite) disp = DVector3.Zero;
+            var p = flat + disp * (double.IsFinite(dv.Dist) ? dv.Dist : 0);
+            if (!room.Contains(p, SkyboxRoomPad)) return false;
+        }
+        return true;
     }
 
     private static void Report(IProgress<ImportProgress>? progress, string stage, int current, int total, string message)
@@ -479,11 +593,11 @@ public sealed class BspImporter
         return m.StartsWith("tools/", StringComparison.Ordinal) || m.Contains("nodraw", StringComparison.Ordinal) || m.Contains("skybox", StringComparison.Ordinal);
     }
 
-    private static void ImportEditableBrushes(BspFile bsp, MapDocument doc, ImportSettings settings, ImportReport report,
-        Func<string, string> mapper, List<int> worldBrushIndices, HashSet<int> ownedByOther, double scale, IProgress<ImportProgress>? progress, CancellationToken ct)
+    private static int ImportEditableBrushes(BspFile bsp, MapDocument doc, ImportSettings settings, ImportReport report,
+        Func<string, string> mapper, List<int> worldBrushIndices, HashSet<int> ownedByOther, double scale, SkyboxRoom? skyboxRoom, IProgress<ImportProgress>? progress, CancellationToken ct)
     {
         bool scaleChanged = System.Math.Abs(scale - 1.0) > 1e-12;
-        int done = 0, total = System.Math.Max(1, worldBrushIndices.Count), failed = 0, skippedClips = 0, nodrawOnly = 0;
+        int done = 0, total = System.Math.Max(1, worldBrushIndices.Count), failed = 0, skippedClips = 0, nodrawOnly = 0, skyboxSolids = 0;
         foreach (int bi in worldBrushIndices)
         {
             ct.ThrowIfCancellationRequested();
@@ -505,6 +619,11 @@ public sealed class BspImporter
                 if (buildStatus == BrushBuildStatus.AllNoDraw) { nodrawOnly++; continue; }
                 failed++;
                 report.Warn($"Brush {bi} could not be reconstructed (degenerate or open plane set).");
+                continue;
+            }
+            if (skyboxRoom is { } room && MeshInsideRoom(mesh, Vector3.Zero, room))
+            {
+                skyboxSolids++;
                 continue;
             }
             if (scaleChanged) mesh.ScalePositions(DVector3.Zero, new DVector3(scale, scale, scale));
@@ -530,6 +649,7 @@ public sealed class BspImporter
         if (skippedClips > 0) report.Info($"Skipped {skippedClips} clip/trigger brushes by import settings.");
         if (nodrawOnly > 0) report.Info($"Skipped {nodrawOnly} invisible (all-nodraw) world brush(es).");
         Report(progress, "Building convex brushes", total, total, "");
+        return skyboxSolids;
     }
 
     private static List<int> GetWorldFaceIndices(BspFile bsp)
@@ -547,15 +667,15 @@ public sealed class BspImporter
         return list;
     }
 
-    private static void ImportMergedRenderMesh(BspFile bsp, MapDocument doc, ImportSettings settings, ImportReport report,
-        Func<string, string> mapper, double scale, IProgress<ImportProgress>? progress, CancellationToken ct)
+    private static int ImportMergedRenderMesh(BspFile bsp, MapDocument doc, ImportSettings settings, ImportReport report,
+        Func<string, string> mapper, double scale, SkyboxRoom? skyboxRoom, IProgress<ImportProgress>? progress, CancellationToken ct)
     {
         bool scaleChanged = System.Math.Abs(scale - 1.0) > 1e-12;
         var faceIndices = GetWorldFaceIndices(bsp);
         var groups = new Dictionary<string, List<MeshPolygon>>(StringComparer.OrdinalIgnoreCase);
         var groupSource = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var groupSmooth = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        int done = 0, total = System.Math.Max(1, faceIndices.Count), skipped = 0;
+        int done = 0, total = System.Math.Max(1, faceIndices.Count), skipped = 0, skyboxFaces = 0;
         foreach (int fi in faceIndices)
         {
             ct.ThrowIfCancellationRequested();
@@ -570,6 +690,7 @@ public sealed class BspImporter
             if (settings.StripNodrawFaces && (noDrawFlag || IsNoDrawToolMaterial(source))) { skipped++; continue; }
             var idx = bsp.GetFaceVertexIndices(face, counterClockwise: true);
             if (idx.Count < 3) { skipped++; continue; }
+            if (skyboxRoom is { } room && idx.All(vi => room.Contains(bsp.Vertices[vi], SkyboxRoomPad))) { skyboxFaces++; continue; }
             var (tw, th) = bsp.GetFaceTextureSize(face);
             var corners = new List<MeshCorner>(idx.Count);
             foreach (int vi in idx)
@@ -618,7 +739,8 @@ public sealed class BspImporter
             built++;
             groupIndex++;
         }
-        report.Info($"Merged render geometry: {built} material groups from {faceIndices.Count - skipped} faces ({skipped} tool/nodraw faces stripped).");
+        report.Info($"Merged render geometry: {built} material groups from {faceIndices.Count - skipped - skyboxFaces} faces ({skipped} tool/nodraw faces stripped).");
         Report(progress, "Merging render faces", total, total, "");
+        return skyboxFaces;
     }
 }
