@@ -275,7 +275,10 @@ public class ImportExportTests
 
             string patchVmat = File.ReadAllText(A("materials/patch/wall_patch.vmat"));
             Assert.Contains("g_vColorTint \"[1.000000 0.500000 0.200000 0.000000]\"", patchVmat);
-            Assert.Contains("TextureNormal \"materials/patch/wall_patch_normal.png\"", patchVmat);
+            // The patch inherits the wall picture, so its colour and derived normal PNGs are the wall's shared files.
+            Assert.Contains("TextureNormal \"materials/wall/wall_normal.png\"", patchVmat);
+            Assert.False(File.Exists(A("materials/patch/wall_patch_color.png")));
+            Assert.False(File.Exists(A("materials/patch/wall_patch_normal.png")));
 
             string floorVmat = File.ReadAllText(A("materials/floor/floor.vmat"));
             Assert.Contains("F_TRANSLUCENT 1", floorVmat);
@@ -459,11 +462,10 @@ public class ImportExportTests
             string standInColor = fb.Textures.First(t => t.EndsWith("_color.png", StringComparison.OrdinalIgnoreCase));
             Assert.True(File.Exists(A(standInColor)));
             Assert.Contains("TextureColor \"" + standInColor + "\"", File.ReadAllText(A(fb.VmatPath)));
-            // Auto polish also derives a new normal-map texture for the generated stand-in.
-            Assert.True(fb.DerivedNormal);
-            string standInNormal = fb.Textures.First(t => t.EndsWith("_normal.png", StringComparison.OrdinalIgnoreCase));
-            Assert.True(File.Exists(A(standInNormal)));
-            Assert.Contains("TextureNormal \"" + standInNormal + "\"", File.ReadAllText(A(fb.VmatPath)));
+            // Auto polish does not build a normal map for a generated stand-in: it is a placeholder pattern, not art.
+            Assert.False(fb.DerivedNormal);
+            Assert.DoesNotContain(fb.Textures, t => t.EndsWith("_normal.png", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain("TextureNormal \"materials/", File.ReadAllText(A(fb.VmatPath)));
             Assert.Contains(fb.Warnings, w => w.Contains("stand-in", StringComparison.OrdinalIgnoreCase));
             // The exported map must reference the generated VMAT, not the source path that does not exist.
             string vmapText = Encoding.UTF8.GetString(File.ReadAllBytes(result.VmapPath));
@@ -697,7 +699,9 @@ public class ImportExportTests
             Assert.True(glass.Converted);
             Assert.True(glass.Generated);
             Assert.Empty(glass.Warnings);
-            Assert.Contains("materials/water/glass_normal.png", glass.Textures);
+            // The refract normal is the same flat UV88 picture as the canal normal, so it shares that one PNG.
+            Assert.Contains("materials/water/canal_normal.png", glass.Textures);
+            Assert.False(File.Exists(Path.Combine(addonRoot, "materials", "water", "glass_normal.png")));
 
             var monitor = converter.Convert("water/monitor");
             Assert.True(monitor.Generated);
@@ -752,6 +756,13 @@ public class ImportExportTests
                 return (v, v, v, (byte)255);
             }));
             File.WriteAllText(Path.Combine(src, "materials", "test", "glow.vmt"), "\"UnlitGeneric\"\n{\n\t\"$basetexture\" \"test/plain\"\n}\n");
+            File.WriteAllText(Path.Combine(src, "materials", "test", "cutout.vmt"), "\"LightmappedGeneric\"\n{\n\t\"$basetexture\" \"test/plain\"\n\t\"$alphatest\" \"1\"\n}\n");
+            File.WriteAllText(Path.Combine(src, "materials", "test", "glass.vmt"), "\"LightmappedGeneric\"\n{\n\t\"$basetexture\" \"test/plain\"\n\t\"$translucent\" \"1\"\n}\n");
+            File.WriteAllText(Path.Combine(src, "materials", "test", "decal.vmt"), "\"DecalModulate\"\n{\n\t\"$basetexture\" \"test/plain\"\n}\n");
+            File.WriteAllText(Path.Combine(src, "materials", "test", "mirror_glass.vmt"), "\"LightmappedGeneric\"\n{\n\t\"$basetexture\" \"test/plain\"\n}\n");
+            File.WriteAllText(Path.Combine(src, "materials", "test", "fence_nocull.vmt"), "\"LightmappedGeneric\"\n{\n\t\"$basetexture\" \"test/plain\"\n\t\"$nocull\" \"1\"\n}\n");
+            File.WriteAllText(Path.Combine(src, "materials", "test", "solidalpha.vmt"), "\"LightmappedGeneric\"\n{\n\t\"$basetexture\" \"test/plain\"\n\t\"$alpha\" \"1\"\n}\n");
+            File.WriteAllText(Path.Combine(src, "materials", "test", "plain2.vmt"), "\"LightmappedGeneric\"\n{\n\t\"$basetexture\" \"test/plain\"\n}\n");
             vfs.AddLooseDirectory(src, "Test Source");
 
             string addonRoot = Path.Combine(dir, "addon");
@@ -778,6 +789,24 @@ public class ImportExportTests
             // The unlit shader keeps its constant TextureNormal, but no normal-map texture path is written.
             Assert.DoesNotContain("TextureNormal \"materials/", File.ReadAllText(Path.Combine(addonRoot, "materials", "test", "glow.vmat")));
 
+            // Cut-out, translucent, decal, glass and two-sided materials keep their plain colour texture: relief on them looks wrong.
+            foreach (string skipped in new[] { "test/cutout", "test/glass", "test/decal", "test/mirror_glass", "test/fence_nocull" })
+            {
+                var mat = polished.Convert(skipped);
+                Assert.False(mat.DerivedNormal, skipped + " should not get a derived normal map");
+                Assert.DoesNotContain(mat.Textures, t => t.EndsWith("_normal.png", StringComparison.OrdinalIgnoreCase));
+            }
+            // "$alpha" only sets opacity on a solid surface; it is not a cut-out flag, so this one still gets relief.
+            Assert.True(polished.Convert("test/solidalpha").DerivedNormal);
+            // A second material with the same picture shares the one PNG instead of writing a copy.
+            var plain2 = polished.Convert("test/plain2");
+            Assert.True(plain2.DerivedNormal);
+            Assert.Contains("materials/test/plain_color.png", plain2.Textures);
+            Assert.Contains("materials/test/plain_normal.png", plain2.Textures);
+            Assert.False(File.Exists(Path.Combine(addonRoot, "materials", "test", "plain2_color.png")));
+            Assert.False(File.Exists(Path.Combine(addonRoot, "materials", "test", "plain2_normal.png")));
+            Assert.Contains("TextureColor \"materials/test/plain_color.png\"", File.ReadAllText(Path.Combine(addonRoot, "materials", "test", "plain2.vmat")));
+
             // With auto polish off, the material stays exactly as before: colour only.
             string plainRoot = Path.Combine(dir, "plainaddon");
             Directory.CreateDirectory(plainRoot);
@@ -785,6 +814,35 @@ public class ImportExportTests
             Assert.False(off.DerivedNormal);
             Assert.False(File.Exists(Path.Combine(plainRoot, "materials", "test", "plain_normal.png")));
             Assert.DoesNotContain("TextureNormal", File.ReadAllText(Path.Combine(plainRoot, "materials", "test", "plain.vmat")));
+        }
+        finally { TestEnv.TryDelete(dir); }
+    }
+
+    [Fact]
+    public void Export_ResolvesModelMaterialNextToItsModel()
+    {
+        string dir = TestEnv.NewTempDir("model_material");
+        try
+        {
+            using var vfs = new VirtualFileSystem();
+            string src = Path.Combine(dir, "src");
+            Directory.CreateDirectory(Path.Combine(src, "materials", "models", "props_equipment"));
+            Directory.CreateDirectory(Path.Combine(src, "materials", "models", "other"));
+            string vmt = "\"VertexLitGeneric\"\n{\n\t\"$basetexture\" \"test/plain\"\n}\n";
+            File.WriteAllText(Path.Combine(src, "materials", "models", "props_equipment", "gas_pump.vmt"), vmt);
+            File.WriteAllText(Path.Combine(src, "materials", "models", "other", "gas_pump.vmt"), vmt);
+            File.WriteAllText(Path.Combine(src, "materials", "models", "props_equipment", "sign.vmt"), vmt);
+            vfs.AddLooseDirectory(src, "Test Source");
+
+            // A short name in the MDL resolves to the VMT beside the model, not to a same-named one elsewhere.
+            Assert.Equal("models/props_equipment/gas_pump", SboxExporter.ResolveModelMaterialId(vfs, "models/props_equipment/gas_pump.mdl", "gas_pump"));
+            Assert.Equal("models/props_equipment/sign", SboxExporter.ResolveModelMaterialId(vfs, "models\\props_equipment\\gas_pump.mdl", "sign.vmt"));
+            // Names that already resolve, or that have no VMT anywhere, stay unchanged.
+            Assert.Equal("models/props_equipment/sign", SboxExporter.ResolveModelMaterialId(vfs, "models/props_equipment/gas_pump.mdl", "materials/models/props_equipment/sign.vmt"));
+            Assert.Equal("missing_thing", SboxExporter.ResolveModelMaterialId(vfs, "models/props_equipment/gas_pump.mdl", "missing_thing"));
+            // A model at the root of models/ has no folder to look in.
+            Assert.Equal("gas_pump", SboxExporter.ResolveModelMaterialId(vfs, "models/root_model.mdl", "gas_pump"));
+            Assert.Equal("", SboxExporter.ResolveModelMaterialId(vfs, "models/props_equipment/gas_pump.mdl", ""));
         }
         finally { TestEnv.TryDelete(dir); }
     }

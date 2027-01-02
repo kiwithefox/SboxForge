@@ -249,7 +249,7 @@ public sealed class SboxExporter
                 var model = StudioModelExtractor.Extract(vfs, normalized, usages[0].Skin, includeCollision: true);
                 string ResolveMaterial(string matId)
                 {
-                    string id = VmtLoader.NormalizeMaterialId(matId ?? "");
+                    string id = ResolveModelMaterialId(vfs, normalized, matId);
                     if (id.Length == 0) id = "sboxforge/fallback";
                     var mc = converter.Convert(id, "");
                     if (!result.Materials.Any(x => string.Equals(x.SourceMaterial, mc.SourceMaterial, StringComparison.OrdinalIgnoreCase) && string.Equals(x.VmatPath, mc.VmatPath, StringComparison.OrdinalIgnoreCase)))
@@ -386,6 +386,23 @@ public sealed class SboxExporter
             }
         }
         return "";
+    }
+
+    /// <summary>
+    /// Resolves a model material name to the VMT id to convert. Source models often store short material names
+    /// without their folder (for example "gas_pump" on models/props_equipment/gas_pump.mdl); the VMT then lives
+    /// next to the model as materials/models/props_equipment/gas_pump.vmt. Try that before a name search elsewhere.
+    /// </summary>
+    public static string ResolveModelMaterialId(VirtualFileSystem vfs, string modelPath, string? materialId)
+    {
+        string id = VmtLoader.NormalizeMaterialId(materialId ?? "");
+        if (id.Length == 0 || vfs.Exists("materials/" + id + ".vmt")) return id;
+        string model = (modelPath ?? "").Replace('\\', '/').Trim().TrimStart('/').ToLowerInvariant();
+        if (model.StartsWith("models/", StringComparison.Ordinal)) model = model["models/".Length..];
+        int slash = model.LastIndexOf('/');
+        if (slash <= 0) return id;
+        string besideModel = "models/" + model[..(slash + 1)] + id;
+        return vfs.Exists("materials/" + besideModel + ".vmt") ? besideModel : id;
     }
 
     private static HashSet<string> CollectSourceMaterials(MapDocument doc)
@@ -573,6 +590,7 @@ public sealed class SboxExporter
             ["materials"] = result.Materials.Select(m => new Dictionary<string, object?>
             {
                 ["source"] = m.SourceMaterial, ["vmat"] = m.VmatPath, ["converted"] = m.Converted, ["fallback"] = m.Fallback, ["shader"] = m.Shader,
+                ["generated"] = m.Generated, ["derived_normal"] = m.DerivedNormal,
                 ["textures"] = m.Textures, ["message"] = m.Message, ["warnings"] = m.Warnings,
             }).ToList(),
             ["auto_polish"] = result.AutoPolishEnabled,

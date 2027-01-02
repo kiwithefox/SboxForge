@@ -37,6 +37,40 @@ public static class VmatTranspiler
 
     public static string F(float value) => value.ToString("0.000000", CultureInfo.InvariantCulture);
 
+    /// <summary>Surface traits that drive both the VMAT output and the auto-polish normal-map decision.</summary>
+    public readonly record struct SurfaceTraits(bool IsWater, bool IsRefract, bool IsUnlit, bool Translucent, bool AlphaTest, bool TwoSided, bool SelfIllum, bool IsDecal);
+
+    public static SurfaceTraits DescribeSurface(VmtMaterial vmt, string materialId)
+    {
+        string shader = (vmt.ShaderName ?? "").Trim().ToLowerInvariant();
+        string keywords = vmt.Get("%keywords", "") + " " + vmt.Get("keywords", "");
+        bool isWater = shader == "water";
+        bool isRefract = shader == "refract";
+        bool isUnlit = shader.StartsWith("unlitgeneric", StringComparison.Ordinal) || shader.StartsWith("unlittwotexture", StringComparison.Ordinal)
+                       || keywords.Contains("unlit", StringComparison.OrdinalIgnoreCase);
+        bool translucent = isWater || vmt.GetBool("$translucent") || shader == "decalmodulate";
+        bool alphaTest = !translucent && (vmt.GetBool("$alphatest") || vmt.Get("$alphatestreference") != null || keywords.Contains("alphatest", StringComparison.OrdinalIgnoreCase));
+        bool twoSided = isWater || vmt.GetBool("$nocull") || keywords.Contains("nocull", StringComparison.OrdinalIgnoreCase) || materialId.Contains("glass", StringComparison.OrdinalIgnoreCase);
+        bool selfIllum = vmt.GetBool("$selfillum") || vmt.Get("$selfillummask") != null || keywords.Contains("selfillum", StringComparison.OrdinalIgnoreCase)
+                         || shader is "vertexlitgeneric" && vmt.Get("%compileflags", "").Contains("selfillum", StringComparison.OrdinalIgnoreCase);
+        bool isDecal = vmt.GetBool("$decal") || shader.Contains("decal", StringComparison.Ordinal) || keywords.Contains("decal", StringComparison.OrdinalIgnoreCase);
+        return new SurfaceTraits(isWater, isRefract, isUnlit, translucent, alphaTest, twoSided, selfIllum, isDecal);
+    }
+
+    /// <summary>
+    /// Auto polish derives a normal map only for solid, opaque, single-sided surfaces. Water, refract, unlit, glass and
+    /// other two-sided, translucent, cut-out, foliage and decal materials keep their colour picture only, because
+    /// relief on them makes the picture look wrong.
+    /// </summary>
+    public static bool WantsDerivedNormal(VmtMaterial vmt, string materialId)
+    {
+        var t = DescribeSurface(vmt, materialId);
+        string shader = (vmt.ShaderName ?? "").Trim().ToLowerInvariant();
+        string keywords = vmt.Get("%keywords", "") + " " + vmt.Get("keywords", "");
+        bool foliage = shader.Contains("foliage", StringComparison.Ordinal) || keywords.Contains("foliage", StringComparison.OrdinalIgnoreCase);
+        return !t.IsWater && !t.IsRefract && !t.IsUnlit && !t.Translucent && !t.AlphaTest && !t.TwoSided && !t.IsDecal && !foliage;
+    }
+
     public static VmatTranspileResult Transpile(VmtMaterial vmt, string materialId, Func<string, string, string?> texturePath, VmatTranspileOptions? options = null)
     {
         options ??= new VmatTranspileOptions();
@@ -55,15 +89,13 @@ public static class VmatTranspiler
             result.Warnings.Add("Sky VMT has no resolvable skybox textures; falling back to the complex shader.");
         }
 
-        bool isWater = shader == "water";
-        bool isUnlit = shader.StartsWith("unlitgeneric", StringComparison.Ordinal) || shader.StartsWith("unlittwotexture", StringComparison.Ordinal);
-        string keywords = vmt.Get("%keywords", "") + " " + vmt.Get("keywords", "");
-        if (keywords.Contains("unlit", StringComparison.OrdinalIgnoreCase)) isUnlit = true;
-        bool translucent = isWater || vmt.GetBool("$translucent") || shader == "decalmodulate";
-        bool alphaTest = !translucent && (vmt.GetBool("$alphatest") || vmt.Get("$alphatestreference") != null || keywords.Contains("alphatest", StringComparison.OrdinalIgnoreCase));
-        bool twoSided = isWater || vmt.GetBool("$nocull") || keywords.Contains("nocull", StringComparison.OrdinalIgnoreCase) || materialId.Contains("glass", StringComparison.OrdinalIgnoreCase);
-        bool selfIllum = vmt.GetBool("$selfillum") || vmt.Get("$selfillummask") != null || keywords.Contains("selfillum", StringComparison.OrdinalIgnoreCase)
-                         || shader is "vertexlitgeneric" && vmt.Get("%compileflags", "").Contains("selfillum", StringComparison.OrdinalIgnoreCase);
+        var surface = DescribeSurface(vmt, materialId);
+        bool isWater = surface.IsWater;
+        bool isUnlit = surface.IsUnlit;
+        bool translucent = surface.Translucent;
+        bool alphaTest = surface.AlphaTest;
+        bool twoSided = surface.TwoSided;
+        bool selfIllum = surface.SelfIllum;
 
         string? colorPath = options.BlendColorPath ?? texturePath("$basetexture", "color") ?? texturePath("$hdrbasetexture", "color") ?? texturePath("$hdrcompressedtexture", "color");
         string? normalPath = texturePath("$bumpmap", "normal") ?? texturePath("$normalmap", "normal");

@@ -49,6 +49,8 @@ public sealed class MaterialConverter
     private readonly VirtualFileSystem _vfs;
     private readonly MaterialConvertOptions _options;
     private readonly Dictionary<string, MaterialConversionResult> _cache = new(StringComparer.OrdinalIgnoreCase);
+    // Content-keyed PNG cache: materials that resolve to the same image share one PNG file instead of writing copies.
+    private readonly Dictionary<string, string> _writtenPngs = new(StringComparer.Ordinal);
     private bool _fallbackWritten;
 
     public string AddonRoot => _options.AddonRoot;
@@ -74,9 +76,25 @@ public sealed class MaterialConverter
     {
         if (_options.MaxTextureSize > 0 && (image.Width > _options.MaxTextureSize || image.Height > _options.MaxTextureSize))
             image = image.Downscale(_options.MaxTextureSize);
+        // Many source materials (for example per-position map materials) resolve to the same picture. Write the
+        // picture once and let every material point at that one PNG: fewer files, fewer texture compiles.
+        string key = ContentHash(image);
+        if (_writtenPngs.TryGetValue(key, out string? shared)) return shared;
         string full = Path.Combine(_options.AddonRoot, relativePath.Replace('/', Path.DirectorySeparatorChar));
         image.SavePng(full);
+        _writtenPngs[key] = relativePath;
         return relativePath;
+    }
+
+    private static string ContentHash(RgbaImage image)
+    {
+        using var sha = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA1);
+        Span<byte> head = stackalloc byte[8];
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(head, image.Width);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(head[4..], image.Height);
+        sha.AppendData(head);
+        sha.AppendData(image.Pixels);
+        return System.Convert.ToHexString(sha.GetHashAndReset());
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -252,25 +270,17 @@ public sealed class MaterialConverter
         string slug = Slug(id);
         var standInImage = ProceduralTexture.Create(id, 256);
         string colorRel = WritePng($"materials/sboxforge/generated/{slug}_color.png", standInImage);
-        string? normalRel = null;
-        RgbaImage? normalImage = _options.AutoPolish ? DeriveNormalMap(standInImage) : null;
-        if (normalImage != null) normalRel = WritePng($"materials/sboxforge/generated/{slug}_normal.png", normalImage);
+        // A stand-in is already a placeholder pattern; a derived normal map would only add fake relief and files.
         string vmatRel = $"materials/sboxforge/generated/{slug}.vmat";
-        string text = VmatTranspiler.BuildComplexVmat(null, "sboxforge/generated/" + slug, colorRel, normalRel, null, null, null, null, (1f, 1f, 1f, 1f), false, false, false, false, false, 1f);
+        string text = VmatTranspiler.BuildComplexVmat(null, "sboxforge/generated/" + slug, colorRel, null, null, null, null, null, (1f, 1f, 1f, 1f), false, false, false, false, false, 1f);
         WriteText(vmatRel, text);
         var res = new MaterialConversionResult
         {
             SourceMaterial = id, VmatPath = vmatRel, Converted = true, Fallback = false, Generated = true, MissingContent = true, Shader = "generated", Message = message,
-            DerivedNormal = normalRel != null,
         };
         res.Warnings.Add(message);
         res.Textures.Add(colorRel);
         res.Images["color"] = File.ReadAllBytes(Path.Combine(_options.AddonRoot, colorRel));
-        if (normalRel != null)
-        {
-            res.Textures.Add(normalRel);
-            res.Images["normal"] = File.ReadAllBytes(Path.Combine(_options.AddonRoot, normalRel));
-        }
         _cache[id] = res;
         return res;
     }
@@ -398,6 +408,8 @@ public sealed class MaterialConverter
         byte[] colorBytes;
         // Colour image that auto polish may turn into a derived normal map when the material has no bump map.
         RgbaImage? detailSource = null;
+        // True when the colour texture is a generated stand-in (the source art was not found).
+        bool generatedStandIn = false;
         if (baseImage != null)
         {
             string blendRef = vmt.Get("$basetexture2") ?? "";
@@ -421,6 +433,7 @@ public sealed class MaterialConverter
             string standInName = !string.IsNullOrWhiteSpace(baseRef) ? baseRef! : (vmt.MissingInclude && vmt.MissingIncludePath.Length > 0 ? vmt.MissingIncludePath : id);
             var standIn = ProceduralTexture.Create(standInName, 256);
             detailSource = standIn;
+            generatedStandIn = true;
             colorPath = WritePng($"materials/{id}_color.png", standIn);
             colorBytes = File.ReadAllBytes(Path.Combine(_options.AddonRoot, colorPath));
             result.Textures.Add(colorPath);
@@ -457,9 +470,9 @@ public sealed class MaterialConverter
             }
             else result.Warnings.Add($"Normal map '{bumpRef}' was not found.");
         }
-        // Auto polish: the material has a colour texture but no normal map, so derive a new one from its luminance.
-        // Unlit, water and refract shaders do not shade surface normals, so they are left alone.
-        if (normalPath == null && _options.AutoPolish && detailSource != null && !isUnlit && !isWater && !isRefract)
+        // Auto polish: the material has a colour texture but no normal map, so derive a soft one from its luminance.
+        // Only solid, opaque, single-sided surfaces get one (the same traits the VMAT uses); stand-ins keep their colour.
+        if (normalPath == null && _options.AutoPolish && detailSource != null && !generatedStandIn && VmatTranspiler.WantsDerivedNormal(vmt, id))
         {
             var derived = DeriveNormalMap(detailSource);
             if (derived != null)
@@ -554,8 +567,8 @@ public sealed class MaterialConverter
         return result;
     }
 
-    public const int DerivedNormalMaxSize = 512;
-    private const float DerivedNormalStrength = 4f;
+    public const int DerivedNormalMaxSize = 256;
+    private const float DerivedNormalStrength = 1.5f;
 
     /// <summary>
     /// Auto polish detail texture: derives a tangent-space normal map from the luminance of a colour texture (Sobel
