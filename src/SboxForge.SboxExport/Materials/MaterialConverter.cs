@@ -513,15 +513,15 @@ public sealed class MaterialConverter
             result.Images["roughness"] = File.ReadAllBytes(Path.Combine(_options.AddonRoot, roughnessPath));
         }
 
-        // Translucency map from base alpha.
+        // Translucency map from base alpha. The s&box complex/standard shaders take opacity from the alpha channel of
+        // TextureTranslucency, so the opacity goes into alpha (white RGB keeps the map bright for alpha-weighted mips).
         string? translucencyPath = null;
         if (translucent && baseImage != null && HasAlphaVariation(baseImage))
         {
             var t = new RgbaImage(baseImage.Width, baseImage.Height);
             for (int i = 0; i < t.Pixels.Length; i += 4)
             {
-                byte a = baseImage.Pixels[i + 3];
-                t.Pixels[i] = a; t.Pixels[i + 1] = a; t.Pixels[i + 2] = a; t.Pixels[i + 3] = 255;
+                t.Pixels[i] = 255; t.Pixels[i + 1] = 255; t.Pixels[i + 2] = 255; t.Pixels[i + 3] = baseImage.Pixels[i + 3];
             }
             translucencyPath = WritePng($"materials/{id}_translucency.png", t);
             result.Textures.Add(translucencyPath);
